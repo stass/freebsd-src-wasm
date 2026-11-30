@@ -243,29 +243,35 @@ force-dynamic-hack.pico: force-dynamic-hack.c Makefile
 	${CC} ${CCLDFLAGS} -shared ${CFLAGS} -nostdlib \
 	    force-dynamic-hack.c -o ${.TARGET}
 
+# genassym and genoffset read sizes of common symbols with nm. A target
+# without common symbols (wasm) sets GENASSYM_COMMON to -fno-common and
+# GENASSYM_NM to a wrapper printing sized data symbols in that format.
+GENASSYM_COMMON?=	-fcommon
+GENASSYM_NM?=	${NM}
+
 offset.inc: $S/kern/genoffset.sh genoffset.o
-	NM='${NM}' NMFLAGS='${NMFLAGS}' sh $S/kern/genoffset.sh genoffset.o > ${.TARGET}
+	NM='${GENASSYM_NM}' NMFLAGS='${NMFLAGS}' sh $S/kern/genoffset.sh genoffset.o > ${.TARGET}
 
 genoffset.o: $S/kern/genoffset.c
 	${CC} -c ${NOSAN_CFLAGS:N-flto*:N-fno-common} \
-	    -fcommon $S/kern/genoffset.c
+	    ${GENASSYM_COMMON} $S/kern/genoffset.c
 
 # genoffset_test.o is not actually used for anything - the point of compiling it
 # is to exercise the CTASSERT that checks that the offsets in the offset.inc
 # _lite struct(s) match those in the original(s). 
 genoffset_test.o: $S/kern/genoffset.c offset.inc
 	${CC} -c ${NOSAN_CFLAGS:N-flto*:N-fno-common} \
-	    -fcommon -DOFFSET_TEST $S/kern/genoffset.c -o ${.TARGET}
+	    ${GENASSYM_COMMON} -DOFFSET_TEST $S/kern/genoffset.c -o ${.TARGET}
 
 assym.inc: $S/kern/genassym.sh genassym.o genoffset_test.o
-	NM='${NM}' NMFLAGS='${NMFLAGS}' sh $S/kern/genassym.sh genassym.o > ${.TARGET}
+	NM='${GENASSYM_NM}' NMFLAGS='${NMFLAGS}' sh $S/kern/genassym.sh genassym.o > ${.TARGET}
 
 # vnode_if.h added for the sake of i386 only to fix commit 72ab129799a2 ("x86:
 # remove sys/mount.h from genassym.c"). Can be removed as soon as i386 kernels
 # are dropped, or if the <sys/mount.h> -> <sys/vnode.h> dependency vanishes.
 genassym.o: $S/$M/$M/genassym.c offset.inc vnode_if.h
 	${CC} -c ${NOSAN_CFLAGS:N-flto*:N-fno-common} \
-	    -fcommon $S/$M/$M/genassym.c
+	    ${GENASSYM_COMMON} $S/$M/$M/genassym.c
 
 OBJS_DEPEND_GUESS+= opt_global.h
 genoffset.o genassym.o vers.o: opt_global.h
