@@ -17,6 +17,28 @@
 GNU_PROPERTY_AARCH64_FEATURE_1_NOTE(GNU_PROPERTY_AARCH64_FEATURE_1_VAL)
 #endif
 
+#if defined(__wasm__)
+/*
+ * WebAssembly has no symbol assignment, but a data location may carry
+ * several labels; wasm is little-endian, so ticks is at offset 0.
+ */
+	.section .bss.ticksl,"",@
+	.globl ticksl
+	.globl ticks
+	.globl jiffies
+	.type ticksl,@object
+	.type ticks,@object
+	.type jiffies,@object
+	.p2align 3
+ticksl:
+ticks:
+jiffies:
+	.skip 8
+	.size ticksl, 8
+	.size ticks, 4
+	.size jiffies, 8
+#else /* !__wasm__ */
+
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
 #define	TICKS_OFFSET	0
 #else
@@ -42,3 +64,4 @@ jiffies	= ticksl
 	.size jiffies, __SIZEOF_LONG__
 
 	.section .note.GNU-stack,"",%progbits
+#endif /* !__wasm__ */
