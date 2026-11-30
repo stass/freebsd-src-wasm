@@ -12,6 +12,8 @@
  * bottom, above an unused first 64 KiB (Makefile.wasm).
  */
 
+#include "opt_md.h"
+
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/boot.h>
@@ -309,6 +311,42 @@ init_kenv(void)
 		boothowto |= boot_parse_cmdline(wasm_cmdline_buf);
 }
 
+#ifdef MD_ROOT_MEM
+extern u_char *mfs_root;
+extern int mfs_root_size;
+#endif
+
+/*
+ * The host's initrd (a file it offers over WASI) is the root file system
+ * image: read it to the top of memory and hand it to md(4) as md0.
+ */
+static void
+init_initrd(vm_paddr_t memsize)
+{
+#ifdef MD_ROOT_MEM
+	vm_paddr_t base;
+	uint64_t size;
+
+	size = wasm_initrd_size();
+	if (size == 0)
+		return;
+	if (size > INT_MAX || size > memsize / 2) {
+		printf("initrd: %ju bytes is too large, ignored\n",
+		    (uintmax_t)size);
+		return;
+	}
+	base = trunc_page(memsize - size);
+	if (wasm_initrd_read((void *)(uintptr_t)base, size) != 0) {
+		printf("initrd: cannot read it, ignored\n");
+		return;
+	}
+	physmem_exclude_region(base, memsize - base,
+	    EXFLAG_NOALLOC | EXFLAG_NODUMP);
+	mfs_root = (u_char *)(uintptr_t)base;
+	mfs_root_size = size;
+#endif
+}
+
 static void
 init_physmem(void)
 {
@@ -323,6 +361,7 @@ init_physmem(void)
 	physmem_hardware_region(0, memsize);
 	/* The unused first 64 KiB and the kernel image. */
 	physmem_exclude_region(0, kernend, EXFLAG_NOALLOC | EXFLAG_NODUMP);
+	init_initrd(memsize);
 }
 
 void

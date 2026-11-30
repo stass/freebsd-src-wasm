@@ -17,6 +17,9 @@ options 	TMPFS
 options 	PSEUDOFS
 options 	PROCFS
 options 	MD_ROOT
+options 	MD_ROOT_MEM		# the host's initrd is md0 (machdep.c)
+options 	MD_ROOT_FSTYPE=\"tarfs\"
+options 	MD_ROOT_READONLY
 options 	TARFS
 options 	COMPAT_FREEBSD15
 options 	SYSVSHM

@@ -476,7 +476,11 @@ pmap_bootstrap(void)
 	n = physmem_avail(avail, nitems(avail));
 	if (n < 2)
 		panic("pmap_bootstrap: no physical memory");
-	dmap_phys_max = avail[n - 1];
+	/*
+	 * The direct map covers all of linear memory, including regions the
+	 * boot code excluded from allocation (the initrd at the top).
+	 */
+	dmap_phys_max = (vm_paddr_t)__builtin_wasm_memory_size(0) * 65536;
 	dmap_max_addr = DMAP_MIN_ADDRESS + dmap_phys_max;
 	if (dmap_max_addr > VM_MIN_KERNEL_ADDRESS)
 		panic("pmap_bootstrap: memory ends at %#lx, above the kernel "
