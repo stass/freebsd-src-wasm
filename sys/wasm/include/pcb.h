@@ -18,6 +18,15 @@ struct trapframe;
 struct pcb {
 	uint64_t	pcb_flags;
 #define	PCB_STARTED	0x1	/* the host has a wasm stack for it */
+	/*
+	 * What a new thread runs: fork_exit(pcb_func, pcb_arg, td_frame) for
+	 * a user thread; pcb_kfunc(pcb_arg) for a kernel thread, which has no
+	 * pcb_func. The kernel thread's function takes one argument, so it is
+	 * not called through fork_exit()'s two-argument callout type.
+	 */
+	void		(*pcb_func)(void *, struct trapframe *);
+	void		(*pcb_kfunc)(void *);
+	void		*pcb_arg;
 	vm_offset_t	pcb_onfault;	/* unused: uaccess walks page tables */
 };
 

@@ -24,4 +24,9 @@ int	cpu_minidumpsys(struct dumperinfo *, const struct minidumpstate *);
 void	initwasm(void);
 void	mi_startup(void);
 
+struct thread;
+/* trap.c: kwemu setup, and the user-mode loop of a thread. */
+void	wasm_kwemu_init(void);
+void	wasm_user_mode(struct thread *td) __dead2;
+
 #endif /* !_MACHINE_MD_VAR_H_ */

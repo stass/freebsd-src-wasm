@@ -1,2 +1,3 @@
 WASM				opt_global.h	# For cpu WASM to work
 INTRNG				opt_global.h
+LINK_WASM			opt_global.h	# kernel linker: link_wasm.c, not link_elf.c

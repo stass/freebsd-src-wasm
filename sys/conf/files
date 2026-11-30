@@ -4007,7 +4007,7 @@ kern/kern_umtx.c		standard
 kern/kern_uuid.c		standard
 kern/kern_vnodedumper.c		standard
 kern/kern_xxx.c			standard
-kern/link_elf.c			standard
+kern/link_elf.c			optional !link_wasm
 kern/linker_if.m		standard
 kern/p1003_1b.c			standard
 kern/posix4_mib.c		standard

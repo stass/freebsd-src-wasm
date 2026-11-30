@@ -28,6 +28,7 @@
 void	cpu_halt(void) __dead2;
 void	cpu_reset(void) __dead2;
 void	fork_trampoline(void);
+int	cpu_est_clockrate(int cpu_id, uint64_t *rate);
 
 /* Nanoseconds of the host's monotonic clock. */
 uint64_t wasm_monotonic_ns(void);

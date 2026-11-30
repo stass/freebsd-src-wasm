@@ -24,7 +24,11 @@ WASM_LD?=	wasm-ld
 WASM_LDFLAGS?=	-mwasm64 --no-entry --import-memory --gc-sections \
 		--export-dynamic --global-base=65536 -z stack-size=65536
 SYSTEM_LD_BASECMD=	${WASM_LD} ${WASM_LDFLAGS} ${WASM_LDFLAGS_EXTRA}
-SYSTEM_LD=	@${SYSTEM_LD_BASECMD} -o ${.TARGET} ${SYSTEM_OBJS} vers.o
+# kwemu, unkernel's AArch64 user-mode emulator (a wasm64 static library
+# built with zig from unkernel's src/; see scripts/kbuild.sh).
+KWEMU_LIB?=
+SYSTEM_LD=	@${SYSTEM_LD_BASECMD} -o ${.TARGET} ${SYSTEM_OBJS} vers.o \
+		${KWEMU_LIB}
 SYSTEM_LD_TAIL=	@ls -l ${.TARGET}
 
 GENASSYM_COMMON=	-fno-common

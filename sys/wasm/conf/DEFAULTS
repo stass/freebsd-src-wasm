@@ -7,3 +7,4 @@ machine		wasm	wasm64
 options 	INTRNG
 
 options 	NETLINK			# netlink(4) support
+options 	LINK_WASM		# the kernel linker class (no KLDs)

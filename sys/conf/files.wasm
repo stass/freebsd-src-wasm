@@ -13,12 +13,23 @@ libkern/memset.c		standard
 libkern/strcmp.c		standard
 libkern/strlen.c		standard
 libkern/strncmp.c		standard
+wasm/wasm/build_id.S		standard
+wasm/wasm/clock.c		standard
+wasm/wasm/console.c		standard
 wasm/wasm/elf_machdep.c		standard
 wasm/wasm/exec_machdep.c	standard
+wasm/wasm/link_wasm.c		standard
 wasm/wasm/locore.c		standard	no-obj
+wasm/wasm/machdep.c		standard
+wasm/wasm/multi3.c		standard
+wasm/wasm/pmap.c		standard
 wasm/wasm/ptrace_machdep.c	standard
 wasm/wasm/sigtramp.c		standard
-wasm/wasm/pmap.c		standard
 wasm/wasm/stubs.c		standard
+wasm/wasm/swtch.S		standard
 wasm/wasm/sys_machdep.c		standard
+wasm/wasm/trap.c		standard
 wasm/wasm/uaccess.c		standard
+wasm/wasm/uio_machdep.c		standard
+wasm/wasm/vm_machdep.c		standard
+wasm/wasm/wasi.c		standard
