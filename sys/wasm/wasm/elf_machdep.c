@@ -128,8 +128,14 @@ static const Elf64_Brandinfo freebsd_brand_info = {
 	.brand_note	= &elf64_freebsd_brandnote,
 	.flags		= BI_CAN_EXEC_DYN | BI_BRAND_NOTE
 };
-C_SYSINIT(elf64, SI_SUB_EXEC, SI_ORDER_FIRST,
-    (sysinit_cfunc_t)elf64_insert_brand_entry, &freebsd_brand_info);
+static void
+elf64_register_brand(const void *arg)
+{
+
+	(void)elf64_insert_brand_entry(arg);
+}
+C_SYSINIT(elf64, SI_SUB_EXEC, SI_ORDER_FIRST, elf64_register_brand,
+    &freebsd_brand_info);
 
 static bool
 get_arm64_addr_mask(struct regset *rs, struct thread *td, void *buf,
