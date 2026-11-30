@@ -125,8 +125,13 @@ shared_page_init(void *dummy __unused)
 	VM_OBJECT_WUNLOCK(shared_page_obj);
 	vm_page_valid(m);
 	vm_page_xunbusy(m);
+#ifdef VM_KVA_FLAT
+	/* Without an MMU the kernel reaches the page at its direct map. */
+	addr = PHYS_TO_DMAP(VM_PAGE_TO_PHYS(m));
+#else
 	addr = kva_alloc(PAGE_SIZE);
 	pmap_qenter(addr, &m, 1);
+#endif
 	shared_page_mapping = addr;
 }
 

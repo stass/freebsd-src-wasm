@@ -1968,6 +1968,14 @@ pcpu_page_alloc(uma_zone_t zone, vm_size_t bytes, int domain, uint8_t *pflag,
 
 	MPASS(bytes == (mp_maxid + 1) * PAGE_SIZE);
 
+#ifdef VM_KVA_FLAT
+	/*
+	 * Mapping scattered per-CPU pages at one address needs an MMU.
+	 * zpcpu_get() needs only a contiguous range, which page_alloc()
+	 * returns.
+	 */
+	return (page_alloc(zone, bytes, domain, pflag, wait));
+#endif
 	TAILQ_INIT(&alloctail);
 	flags = VM_ALLOC_SYSTEM | VM_ALLOC_WIRED | malloc2vm_flags(wait);
 	*pflag = UMA_SLAB_KERNEL;
@@ -2144,6 +2152,11 @@ pcpu_page_free(void *mem, vm_size_t size, uint8_t flags)
 
 	MPASS(size == (mp_maxid+1)*PAGE_SIZE);
 
+#ifdef VM_KVA_FLAT
+	/* The slab comes from page_alloc(), see pcpu_page_alloc(). */
+	page_free(mem, size, flags);
+	return;
+#endif
 	if ((flags & UMA_SLAB_BOOT) != 0) {
 		startup_free(mem, size);
 		return;

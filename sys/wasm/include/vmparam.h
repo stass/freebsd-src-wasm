@@ -204,6 +204,15 @@
 
 #define UMA_USE_DMAP
 
+/*
+ * The kernel has no MMU of its own and touches memory only through the
+ * direct map.  Under VM_KVA_FLAT the MI code hands out physically
+ * contiguous memory at its direct map address wherever it would otherwise
+ * map pages into kernel virtual address space, and kva_alloc() addresses
+ * serve only as tokens that are never backed.
+ */
+#define	VM_KVA_FLAT
+
 #ifndef LOCORE
 extern vm_paddr_t dmap_phys_max;
 extern vm_offset_t dmap_max_addr;

@@ -221,6 +221,63 @@ kmem_alloc_san(vm_offset_t addr, vm_size_t size, vm_size_t asize, int flags)
 	kasan_mark((void *)addr, size, asize, KASAN_KMEM_REDZONE);
 }
 
+#ifdef VM_KVA_FLAT
+/*
+ * Without an MMU the kernel reaches memory only through the direct map, so
+ * kernel memory is a run of physically contiguous wired pages returned at
+ * its direct map address.  The pages belong to no object; kmem_free() finds
+ * them again from the address.  kernel_arena keeps serving kva_alloc(),
+ * whose addresses are never backed.
+ *
+ * vm_domainset_iter_policy_init() turns M_WAITOK into M_NOWAIT, so the
+ * *_domainset() callers add the caller's M_WAITOK back to the flags.
+ */
+static void *
+kmem_flat_alloc(int domain, vm_size_t size, int flags, vm_paddr_t low,
+    vm_paddr_t high, u_long alignment, vm_paddr_t boundary,
+    vm_memattr_t memattr)
+{
+	vm_page_t m;
+	vm_offset_t addr;
+	vm_size_t asize;
+	u_long npages;
+	int pflags, tries;
+	bool wait, reclaim;
+
+	asize = round_page(size);
+	npages = atop(asize);
+	pflags = malloc2vm_flags(flags) | VM_ALLOC_WIRED;
+	wait = (pflags & VM_ALLOC_WAITOK) != 0;
+	reclaim = (pflags & VM_ALLOC_NORECLAIM) == 0;
+	pflags &= ~(VM_ALLOC_NOWAIT | VM_ALLOC_WAITOK | VM_ALLOC_WAITFAIL |
+	    VM_ALLOC_NORECLAIM | VM_ALLOC_NOFREE);
+	pflags |= VM_ALLOC_NOWAIT;
+	for (tries = wait ? 3 : 1;; tries--) {
+		m = vm_page_alloc_noobj_contig_domain(domain, pflags, npages,
+		    low, high, alignment, boundary, memattr);
+		if (m != NULL || tries == 0 || !reclaim)
+			break;
+		if (vm_page_reclaim_contig_domain(domain, pflags, npages,
+		    low, high, alignment, boundary) == ENOMEM && wait)
+			vm_wait_domain(domain);
+	}
+	if (m == NULL) {
+		/*
+		 * The domainset iterator retries an M_WAITOK request at once
+		 * unless free memory is short, and a contiguous run can be
+		 * missing while plenty of memory is free.  Sleep before the
+		 * retry so that pages can be freed meanwhile.
+		 */
+		if (wait)
+			pause("kmemfl", hz / 10);
+		return (NULL);
+	}
+	addr = (vm_offset_t)PHYS_TO_DMAP(VM_PAGE_TO_PHYS(m));
+	kmem_alloc_san(addr, size, asize, flags);
+	return ((void *)addr);
+}
+#endif
+
 static vm_page_t
 kmem_alloc_contig_pages(vm_object_t object, vm_pindex_t pindex, int domain,
     int pflags, u_long npages, vm_paddr_t low, vm_paddr_t high,
@@ -272,6 +329,10 @@ kmem_alloc_attr_domain(int domain, vm_size_t size, int flags, vm_paddr_t low,
 	vm_prot_t prot;
 	u_int pmap_enter_flags;
 
+#ifdef VM_KVA_FLAT
+	return (kmem_flat_alloc(domain, size, flags, low, high, PAGE_SIZE, 0,
+	    memattr));
+#endif
 	object = kernel_object;
 	asize = round_page(size);
 	vmem = vm_dom[domain].vmd_kernel_arena;
@@ -332,6 +393,10 @@ kmem_alloc_attr_domainset(struct domainset *ds, vm_size_t size, int flags,
 
 	if (vm_domainset_iter_policy_init(&di, ds, &domain, &flags) != 0)
 		return (NULL);
+#ifdef VM_KVA_FLAT
+	/* See kmem_flat_alloc(). */
+	flags |= di.di_flags & M_WAITOK;
+#endif
 
 	do {
 		addr = kmem_alloc_attr_domain(domain, size, flags, low, high,
@@ -371,6 +436,10 @@ kmem_alloc_contig_domain(int domain, vm_size_t size, int flags, vm_paddr_t low,
 	int pflags;
 	u_int pmap_enter_flags;
 
+#ifdef VM_KVA_FLAT
+	return (kmem_flat_alloc(domain, size, flags, low, high, alignment,
+	    boundary, memattr));
+#endif
 	object = kernel_object;
 	asize = round_page(size);
 	vmem = vm_dom[domain].vmd_kernel_arena;
@@ -434,6 +503,10 @@ kmem_alloc_contig_domainset(struct domainset *ds, vm_size_t size, int flags,
 
 	if (vm_domainset_iter_policy_init(&di, ds, &domain, &flags))
 		return (NULL);
+#ifdef VM_KVA_FLAT
+	/* See kmem_flat_alloc(). */
+	flags |= di.di_flags & M_WAITOK;
+#endif
 
 	do {
 		addr = kmem_alloc_contig_domain(domain, size, flags, low, high,
@@ -497,6 +570,10 @@ kmem_malloc_domain(int domain, vm_size_t size, int flags)
 	vm_size_t asize;
 	int rv;
 
+#ifdef VM_KVA_FLAT
+	return (kmem_flat_alloc(domain, size, flags, 0, ~(vm_paddr_t)0,
+	    PAGE_SIZE, 0, VM_MEMATTR_DEFAULT));
+#endif
 	if (__predict_true((flags & (M_EXEC | M_NEVERFREED)) == 0))
 		arena = vm_dom[domain].vmd_kernel_arena;
 	else if ((flags & M_EXEC) != 0)
@@ -536,6 +613,10 @@ kmem_malloc_domainset(struct domainset *ds, vm_size_t size, int flags)
 
 	if (vm_domainset_iter_policy_init(&di, ds, &domain, &flags) != 0)
 		return (NULL);
+#ifdef VM_KVA_FLAT
+	/* See kmem_flat_alloc(). */
+	flags |= di.di_flags & M_WAITOK;
+#endif
 
 	do {
 		addr = kmem_malloc_domain(domain, size, flags);
@@ -565,6 +646,10 @@ kmem_back_domain(int domain, vm_object_t object, vm_offset_t addr,
 
 	KASSERT(object == kernel_object,
 	    ("kmem_back_domain: only supports kernel object."));
+#ifdef VM_KVA_FLAT
+	/* Kernel virtual addresses are never backed without an MMU. */
+	panic("kmem_back_domain: no kernel mappings under VM_KVA_FLAT");
+#endif
 
 	offset = addr - VM_MIN_KERNEL_ADDRESS;
 	pflags = malloc2vm_flags(flags) | VM_ALLOC_WIRED;
@@ -677,6 +762,9 @@ _kmem_unback(vm_object_t object, vm_offset_t addr, vm_size_t size)
 
 	if (size == 0)
 		return (NULL);
+#ifdef VM_KVA_FLAT
+	panic("kmem_unback: no kernel mappings under VM_KVA_FLAT");
+#endif
 	pmap_remove(kernel_pmap, addr, addr + size);
 	offset = addr - VM_MIN_KERNEL_ADDRESS;
 	end = offset + size;
@@ -716,9 +804,22 @@ void
 kmem_free(void *addr, vm_size_t size)
 {
 	struct vmem *arena;
+#ifdef VM_KVA_FLAT
+	vm_page_t m;
+	vm_size_t i;
+#endif
 
 	size = round_page(size);
 	kasan_mark(addr, size, size, 0);
+#ifdef VM_KVA_FLAT
+	/* kmem_flat_alloc() memory: contiguous pages at the direct map. */
+	m = PHYS_TO_VM_PAGE(DMAP_TO_PHYS(addr));
+	for (i = 0; i < size; i += PAGE_SIZE, m++) {
+		vm_page_unwire_noq(m);
+		vm_page_free(m);
+	}
+	return;
+#endif
 	arena = _kmem_unback(kernel_object, (uintptr_t)addr, size);
 	if (arena != NULL)
 		vmem_free(arena, (uintptr_t)addr, size);
@@ -817,6 +918,11 @@ kmem_init_zero_region(void)
 	vm_offset_t i;
 	vm_page_t m;
 
+#ifdef VM_KVA_FLAT
+	/* Aliasing one page of zeros needs an MMU; use real zeroed memory. */
+	zero_region = kmem_malloc(ZERO_REGION_SIZE, M_WAITOK | M_ZERO);
+	return;
+#endif
 	/*
 	 * Map a single physical page of zeros to a larger virtual range.
 	 * This requires less looping in places that want large amounts of

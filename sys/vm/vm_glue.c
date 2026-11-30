@@ -451,6 +451,13 @@ vm_thread_stack_create(struct domainset *ds, int pages, int flags)
 	char *ks;
 	int domain, i;
 
+#ifdef VM_KVA_FLAT
+	/*
+	 * Without an MMU a kernel stack is contiguous memory at its direct
+	 * map address, and there is no guard page to unmap.
+	 */
+	return (kmem_malloc_domainset(ds, ptoa(pages), flags));
+#endif
 	vm_domainset_iter_policy_init(&di, ds, &domain, &flags);
 	req = malloc2vm_flags(flags);
 	do {
@@ -492,6 +499,11 @@ vm_thread_stack_dispose(void *ks, int pages)
 	int i, domain;
 	vm_object_t obj = vm_thread_kstack_size_to_obj(pages);
 
+#ifdef VM_KVA_FLAT
+	/* Memory from kmem_malloc_domainset() in vm_thread_stack_create(). */
+	kmem_free(ks, ptoa(pages));
+	return;
+#endif
 	pindex = vm_kstack_pindex(ks, pages);
 	domain = vm_phys_domain(vtophys((vm_offset_t)ks));
 	pmap_qremove(ks, pages);
