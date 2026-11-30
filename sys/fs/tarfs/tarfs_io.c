@@ -111,6 +111,38 @@ struct tarfs_zstd {
 /* XXX review use of curthread / uio_td / td_cred */
 
 /*
+ * Reads from a tar file on a disk device, through the device vnode's
+ * buffer cache as other disk file systems do (GEOM handles a device that
+ * goes away).  Blocks are a page each; the last one is cut to the
+ * sectors the medium has.  Reads at or past the end of the medium return
+ * nothing, as at the end of a regular file.
+ */
+static int
+tarfs_io_read_dev(struct tarfs_mount *tmp, struct uio *uiop)
+{
+	struct buf *bp;
+	off_t off, blk;
+	size_t len;
+	int bsize, error;
+
+	error = 0;
+	while (uiop->uio_resid > 0 && uiop->uio_offset < tmp->devsize) {
+		off = uiop->uio_offset;
+		blk = rounddown(off, TARFS_DEV_BSIZE);
+		bsize = MIN(TARFS_DEV_BSIZE, tmp->devsize - blk);
+		len = MIN(uiop->uio_resid, blk + bsize - off);
+		error = bread(tmp->vp, btodb(blk), bsize, NOCRED, &bp);
+		if (error != 0)
+			break;
+		error = uiomove((char *)bp->b_data + (off - blk), len, uiop);
+		brelse(bp);
+		if (error != 0)
+			break;
+	}
+	return (error);
+}
+
+/*
  * Reads from the tar file according to the provided uio.  If the archive
  * is compressed and raw is false, reads the decompressed stream;
  * otherwise, reads directly from the original file.  Returns 0 on success
@@ -124,7 +156,9 @@ tarfs_io_read(struct tarfs_mount *tmp, bool raw, struct uio *uiop)
 	size_t len = uiop->uio_resid;
 	int error;
 
-	if (raw || tmp->znode == NULL) {
+	if ((raw || tmp->znode == NULL) && tmp->cp != NULL) {
+		error = tarfs_io_read_dev(tmp, uiop);
+	} else if (raw || tmp->znode == NULL) {
 		rl = vn_rangelock_rlock(tmp->vp, off, off + len);
 		error = vn_lock(tmp->vp, LK_SHARED);
 		if (error == 0) {
@@ -673,6 +707,7 @@ tarfs_io_init(struct tarfs_mount *tmp)
 	block = malloc(tmp->iosize, M_TEMP, M_ZERO | M_WAITOK);
 	res = tarfs_io_read_buf(tmp, true, block, 0, tmp->iosize);
 	if (res < 0) {
+		free(block, M_TEMP);
 		return (-res);
 	}
 	if (memcmp(block, XZ_MAGIC, sizeof(XZ_MAGIC)) == 0) {
@@ -684,6 +719,12 @@ tarfs_io_init(struct tarfs_mount *tmp)
 		error = EOPNOTSUPP;
 		goto bad;
 	} else if (memcmp(block, ZSTD_MAGIC, sizeof(ZSTD_MAGIC)) == 0) {
+		if (tmp->cp != NULL) {
+			/* The zstd reader reads the backing vnode directly. */
+			printf("zstd compression on a device not supported\n");
+			error = EOPNOTSUPP;
+			goto bad;
+		}
 #ifdef ZSTDIO
 		zio = tarfs_zio_init(tmp, 0, 0);
 		zio->zstd = malloc(sizeof(*zio->zstd), M_TARFSZSTATE, M_WAITOK);

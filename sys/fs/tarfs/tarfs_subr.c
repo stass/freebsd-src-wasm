@@ -467,6 +467,9 @@ tarfs_read_file(struct tarfs_node *tnp, size_t len, struct uio *uiop)
 			error = tarfs_io_read(tnp->tmp, false, &auio);
 			if (error != 0)
 				return (error);
+			/* The archive shrank under the mount: do not spin. */
+			if (auio.uio_resid == (ssize_t)copylen)
+				return (EIO);
 			TARFS_DPF(MAP, "%s(%s) = data %zu\n", __func__,
 			    tnp->name, copylen - auio.uio_resid);
 			uiop->uio_offset += copylen - auio.uio_resid;

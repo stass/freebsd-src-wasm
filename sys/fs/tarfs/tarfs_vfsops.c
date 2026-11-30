@@ -33,6 +33,7 @@
 #include <sys/buf.h>
 #include <sys/conf.h>
 #include <sys/fcntl.h>
+#include <sys/jail.h>
 #include <sys/libkern.h>
 #include <sys/limits.h>
 #include <sys/lock.h>
@@ -412,6 +413,8 @@ tarfs_free_mount(struct tarfs_mount *tmp)
 	}
 
 	(void)tarfs_io_fini(tmp);
+	if (tmp->cp != NULL)
+		g_vfs_close_unlocked(tmp->cp);
 
 	TARFS_DPF(ALLOC, "%s: deleting unr header\n", __func__);
 	delete_unrhdr(tmp->ino_unr);
@@ -857,6 +860,7 @@ tarfs_alloc_mount(struct mount *mp, struct vnode *vp,
 {
 	struct vattr va;
 	struct thread *td = curthread;
+	struct g_consumer *cp;
 	struct tarfs_mount *tmp;
 	struct tarfs_node *root;
 	size_t blknum;
@@ -874,7 +878,30 @@ tarfs_alloc_mount(struct mount *mp, struct vnode *vp,
 	/* Get source metadata */
 	error = VOP_GETATTR(vp, &va, td->td_ucred);
 	if (error != 0) {
+		VOP_UNLOCK(vp);
 		return (error);
+	}
+	/*
+	 * A disk device has no VOP_READ: it is read through its buffer
+	 * cache, which g_vfs_open() connects to GEOM.
+	 */
+	cp = NULL;
+	if (vp->v_type == VCHR) {
+		g_topology_lock();
+		error = g_vfs_open(vp, &cp, "tarfs", 0);
+		g_topology_unlock();
+		if (error == 0 && (cp->provider->sectorsize == 0 ||
+		    TARFS_DEV_BSIZE % cp->provider->sectorsize != 0 ||
+		    cp->provider->mediasize % cp->provider->sectorsize != 0)) {
+			g_topology_lock();
+			g_vfs_close(cp);
+			g_topology_unlock();
+			error = EINVAL;
+		}
+		if (error != 0) {
+			VOP_UNLOCK(vp);
+			return (error);
+		}
 	}
 	VOP_UNLOCK(vp);
 	mtime = va.va_mtime.tv_sec;
@@ -891,6 +918,9 @@ tarfs_alloc_mount(struct mount *mp, struct vnode *vp,
 	TAILQ_INIT(&tmp->allnodes);
 	tmp->ino_unr = new_unrhdr(TARFS_MININO, INT_MAX, &tmp->allnode_lock);
 	tmp->vp = vp;
+	tmp->cp = cp;
+	if (cp != NULL)
+		tmp->devsize = cp->provider->mediasize;
 	tmp->vfs = mp;
 	tmp->mtime = mtime;
 
@@ -990,6 +1020,27 @@ tarfs_mount(struct mount *mp)
 	    vp->v_holdcnt, vp->v_usecount, VOP_ISLOCKED(vp));
 	/* vp is now held and locked */
 
+	/*
+	 * The source is a regular file or a disk device; check before
+	 * opening it, so that opening a tty or a FIFO cannot block or have
+	 * side effects. Disk devices are not for jails: no other file system
+	 * a jail may mount takes one.
+	 */
+	error = 0;
+	if (vp->v_type == VCHR) {
+		if (jailed(td->td_ucred))
+			error = EPERM;
+		else
+			(void)vn_isdisk_error(vp, &error);
+	} else if (vp->v_type != VREG) {
+		TARFS_DPF(FS, "%s: not a regular file or device\n", __func__);
+		error = EOPNOTSUPP;
+	}
+	if (error != 0) {
+		vput(vp);
+		goto bad;
+	}
+
 	/* Open the source tarball */
 	error = vn_open_vnode(vp, flags, td->td_ucred, td, NULL);
 	if (error != 0) {
@@ -1000,11 +1051,6 @@ tarfs_mount(struct mount *mp)
 	}
 	TARFS_DPF(FS, "%s: O: hold %u use %u lock 0x%x\n", __func__,
 	    vp->v_holdcnt, vp->v_usecount, VOP_ISLOCKED(vp));
-	if (vp->v_type != VREG) {
-		TARFS_DPF(FS, "%s: not a regular file\n", __func__);
-		error = EOPNOTSUPP;
-		goto bad_open_locked;
-	}
 	if (flags & O_VERIFY) {
 		mp->mnt_flag |= MNT_VERIFIED;
 	}
@@ -1038,11 +1084,6 @@ tarfs_mount(struct mount *mp)
 
 	return (0);
 
-bad_open_locked:
-	/* vp must be held and locked */
-	TARFS_DPF(FS, "%s: L: hold %u use %u lock 0x%x\n", __func__,
-	    vp->v_holdcnt, vp->v_usecount, VOP_ISLOCKED(vp));
-	VOP_UNLOCK(vp);
 bad_open_unlocked:
 	/* vp must be held and unlocked */
 	TARFS_DPF(FS, "%s: E: hold %u use %u lock 0x%x\n", __func__,
@@ -1083,10 +1124,11 @@ tarfs_unmount(struct mount *mp, int mntflags)
 	MPASS(vp != NULL);
 	TARFS_DPF(FS, "%s: U: hold %u use %u lock 0x%x\n", __func__,
 	    vp->v_holdcnt, vp->v_usecount, VOP_ISLOCKED(vp));
+	/* Free first: it closes a device's GEOM consumer, which uses vp. */
+	tarfs_free_mount(tmp);
 	vn_close(vp, FREAD, td->td_ucred, td);
 	TARFS_DPF(FS, "%s: C: hold %u use %u lock 0x%x\n", __func__,
 	    vp->v_holdcnt, vp->v_usecount, VOP_ISLOCKED(vp));
-	tarfs_free_mount(tmp);
 
 	return (0);
 }

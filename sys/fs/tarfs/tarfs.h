@@ -42,6 +42,7 @@ SYSCTL_DECL(_vfs_tarfs);
 #endif
 
 struct componentname;
+struct g_consumer;
 struct mount;
 struct vnode;
 
@@ -125,12 +126,17 @@ struct tarfs_zbuf {
 /*
  * Internal representation of a tarfs mount point.
  */
+/* Block size of reads from a disk device: a page, so a buffer is one page. */
+#define	TARFS_DEV_BSIZE		PAGE_SIZE
+
 struct tarfs_mount {
 	TAILQ_HEAD(, tarfs_node) allnodes;
 	struct mtx		 allnode_lock;
 
 	struct tarfs_node	*root;
 	struct vnode		*vp;
+	struct g_consumer	*cp;	/* when vp is a disk device: */
+	off_t			 devsize; /* its size at mount */
 	struct mount		*vfs;
 	struct unrhdr		*ino_unr;
 	size_t			 iosize;
