@@ -1165,6 +1165,9 @@ vnode_pager_generic_getpages_done(struct buf *bp)
 	vm_object_t object;
 	off_t tfoff, nextoff;
 	int i, error;
+#ifdef VM_KVA_FLAT
+	int off;
+#endif
 
 	KASSERT((bp->b_ioflags & BIO_ERROR) == 0 || bp->b_error != 0,
 	    ("%s: buf error but b_error == 0\n", __func__));
@@ -1174,12 +1177,27 @@ vnode_pager_generic_getpages_done(struct buf *bp)
 	runningbufwakeup(bp);
 
 	if (error == 0 && bp->b_bcount != ptoa(bp->b_npages)) {
+#ifdef VM_KVA_FLAT
+		/*
+		 * Without an MMU the pages cannot be mapped at b_kvabase;
+		 * zero the tail of each page through the direct map.
+		 */
+		if (!buf_mapped(bp)) {
+			for (off = bp->b_bcount; off < ptoa(bp->b_npages);
+			    off = trunc_page(off) + PAGE_SIZE)
+				pmap_zero_page_area(bp->b_pages[atop(off)],
+				    off & PAGE_MASK, PAGE_SIZE - (off & PAGE_MASK));
+		} else
+			bzero(bp->b_data + bp->b_bcount,
+			    ptoa(bp->b_npages) - bp->b_bcount);
+#else
 		if (!buf_mapped(bp)) {
 			bp->b_data = bp->b_kvabase;
 			pmap_qenter(bp->b_data, bp->b_pages, bp->b_npages);
 		}
 		bzero(bp->b_data + bp->b_bcount,
 		    ptoa(bp->b_npages) - bp->b_bcount);
+#endif
 	}
 	if (buf_mapped(bp)) {
 		pmap_qremove(bp->b_data, bp->b_npages);

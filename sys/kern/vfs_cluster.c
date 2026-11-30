@@ -45,6 +45,7 @@
 #include <sys/rwlock.h>
 #include <sys/vmmeter.h>
 #include <vm/vm.h>
+#include <vm/vm_param.h>
 #include <vm/vm_object.h>
 #include <vm/vm_page.h>
 #include <sys/sysctl.h>
@@ -371,6 +372,14 @@ cluster_rbuild(struct vnode *vp, u_quad_t filesize, daddr_t lbn,
 	if ( (tbp->b_flags & B_MALLOC) ||
 		((tbp->b_flags & B_VMIO) == 0) || (run <= 1) )
 		return tbp;
+#ifdef VM_KVA_FLAT
+	/*
+	 * Without an MMU a mapped cluster cannot map the pages of several
+	 * buffers at its pbuf's address; read a mapped buffer on its own.
+	 */
+	if ((gbflags & GB_UNMAPPED) == 0)
+		return (tbp);
+#endif
 
 	bp = uma_zalloc(cluster_pbuf_zone, M_NOWAIT);
 	if (bp == NULL)
@@ -858,6 +867,10 @@ cluster_wbuild(struct vnode *vp, long size, daddr_t start_lbn, int len,
 		  (tbp->b_bcount != tbp->b_bufsize) ||
 		  (tbp->b_bcount != size) ||
 		  (len == 1) ||
+#ifdef VM_KVA_FLAT
+		  /* A mapped cluster needs an MMU, see cluster_rbuild(). */
+		  (gbflags & GB_UNMAPPED) == 0 ||
+#endif
 		  ((bp = uma_zalloc(cluster_pbuf_zone, M_NOWAIT)) == NULL)) {
 			totalwritten += tbp->b_bufsize;
 			bawrite(tbp);

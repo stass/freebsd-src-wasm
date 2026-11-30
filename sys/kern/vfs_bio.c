@@ -91,6 +91,9 @@
 #include <vm/vm_pager.h>
 #include <vm/vm_extern.h>
 #include <vm/vm_map.h>
+#ifdef VM_KVA_FLAT
+#include <vm/vm_radix.h>
+#endif
 #include <vm/swap_pager.h>
 
 static MALLOC_DEFINE(M_BIOBUF, "biobuf", "BIO buffer");
@@ -1537,7 +1540,19 @@ bpmap_qenter(struct buf *bp)
 	 * bp->b_data is relative to bp->b_offset, but
 	 * bp->b_offset may be offset into the first page.
 	 */
+#ifdef VM_KVA_FLAT
+	/*
+	 * Without an MMU a mapped buffer lives at the direct map address of
+	 * its pages, and pmap_qenter() checks that they are contiguous.
+	 * b_kvabase stays a token for the buffer_arena accounting.
+	 */
+	if (bp->b_npages > 0)
+		bp->b_data = PHYS_TO_DMAP(VM_PAGE_TO_PHYS(bp->b_pages[0]));
+	else
+		bp->b_data = trunc_page(bp->b_data);
+#else
 	bp->b_data = trunc_page(bp->b_data);
+#endif
 	pmap_qenter(bp->b_data, bp->b_pages, bp->b_npages);
 	bp->b_data += (bp->b_offset & PAGE_MASK);
 }
@@ -3125,6 +3140,43 @@ vfs_vmio_truncate(struct buf *bp, int desiredpages)
 	bp->b_npages = desiredpages;
 }
 
+#ifdef VM_KVA_FLAT
+/*
+ * Without an MMU a mapped buffer is the direct map address of its pages, so
+ * they must be physically contiguous.  When a mapped buffer gets its first
+ * pages and none of them is resident yet, allocate them as one contiguous
+ * run.  Otherwise (pages already resident, a buffer that grows, or no free
+ * contiguous run) the pages may be scattered, and bpmap_qenter() panics.
+ */
+static bool
+vfs_vmio_extend_contig(struct buf *bp, vm_object_t obj, int desiredpages)
+{
+	vm_pindex_t pindex;
+	vm_page_t m;
+	int i;
+
+	if (bp->b_npages != 0 || desiredpages < 2 || !buf_mapped(bp))
+		return (false);
+	pindex = OFF_TO_IDX(bp->b_offset);
+	VM_OBJECT_WLOCK(obj);
+	m = vm_radix_lookup_ge(&obj->rtree, pindex);
+	if (m != NULL && m->pindex < pindex + desiredpages) {
+		VM_OBJECT_WUNLOCK(obj);
+		return (false);
+	}
+	m = vm_page_alloc_contig(obj, pindex, VM_ALLOC_SYSTEM |
+	    VM_ALLOC_NOBUSY | VM_ALLOC_WIRED | VM_ALLOC_NOWAIT, desiredpages,
+	    0, ~(vm_paddr_t)0, PAGE_SIZE, 0, VM_MEMATTR_DEFAULT);
+	VM_OBJECT_WUNLOCK(obj);
+	if (m == NULL)
+		return (false);
+	for (i = 0; i < desiredpages; i++)
+		bp->b_pages[i] = m + i;
+	bp->b_npages = desiredpages;
+	return (true);
+}
+#endif
+
 /*
  * Byte granular extension of VMIO buffers.
  */
@@ -3150,6 +3202,10 @@ vfs_vmio_extend(struct buf *bp, int desiredpages, int size)
 		KASSERT(desiredpages <= atop(maxbcachebuf),
 		    ("vfs_vmio_extend past maxbcachebuf %p %d %u",
 		    bp, desiredpages, maxbcachebuf));
+#ifdef VM_KVA_FLAT
+		if (vfs_vmio_extend_contig(bp, obj, desiredpages))
+			goto loaded;
+#endif
 
 		/*
 		 * We must allocate system pages since blocking
@@ -3168,6 +3224,9 @@ vfs_vmio_extend(struct buf *bp, int desiredpages, int size)
 		    &bp->b_pages[bp->b_npages], desiredpages - bp->b_npages);
 		bp->b_npages = desiredpages;
 	}
+#ifdef VM_KVA_FLAT
+loaded:
+#endif
 
 	/*
 	 * Step 2.  We've loaded the pages into the buffer,
@@ -4357,6 +4416,25 @@ vfs_nonvmio_extend(struct buf *bp, int newbsize)
 	caddr_t origbuf;
 	int origbufsize;
 
+#ifdef VM_KVA_FLAT
+	/*
+	 * vm_hold_load_pages() maps scattered pages, which needs an MMU.
+	 * Non-VMIO buffers are always malloc(9) memory, which is contiguous
+	 * at its direct map address, and grow by reallocation.
+	 */
+	KASSERT(bp->b_bufsize == 0 || (bp->b_flags & B_MALLOC) != 0,
+	    ("vfs_nonvmio_extend: buffer %p is not B_MALLOC", bp));
+	origbuf = (bp->b_flags & B_MALLOC) != 0 ? bp->b_data : NULL;
+	origbufsize = bp->b_bufsize;
+	bp->b_data = malloc(newbsize, M_BIOBUF, M_WAITOK | M_ZERO);
+	if (origbuf != NULL) {
+		bcopy(origbuf, bp->b_data, origbufsize);
+		free(origbuf, M_BIOBUF);
+	}
+	bp->b_flags |= B_MALLOC;
+	bufmallocadjust(bp, newbsize);
+	return;
+#endif
 	/*
 	 * We only use malloced memory on the first allocation.
 	 * and revert to page-allocated memory when the buffer
@@ -4494,7 +4572,10 @@ biodone(struct bio *bp)
 		end = round_page((vm_offset_t)bp->bio_data + bp->bio_length);
 		bp->bio_data = unmapped_buf;
 		pmap_qremove((void *)start, atop(end - start));
+#ifndef VM_KVA_FLAT
+		/* Under VM_KVA_FLAT the mapping is the direct map. */
 		vmem_free(transient_arena, start, end - start);
+#endif
 		atomic_add_int(&inflight_transient_maps, -1);
 	}
 	done = bp->bio_done;
