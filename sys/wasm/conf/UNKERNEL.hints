@@ -1,0 +1,5 @@
+# Static hints for the wasm kernel.
+
+# The ram pseudo-device reserves RAM against MMIO resources; the host's
+# devices have none, and nexus0 has no resource manager.
+hint.ram.0.disabled="1"

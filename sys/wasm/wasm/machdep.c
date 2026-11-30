@@ -32,6 +32,7 @@
 #include <sys/reboot.h>
 #include <sys/rwlock.h>
 #include <sys/sched.h>
+#include <sys/sysctl.h>
 #include <sys/sysent.h>
 #include <sys/vmmeter.h>
 
@@ -52,6 +53,11 @@
 
 /* Bounds of the boot stack and the end of the image, from wasm-ld. */
 extern char __stack_low[], __stack_high[], __heap_base[];
+
+/* The user-visible machine is arm64: user space is FreeBSD/arm64. */
+const char machine[] = "arm64";
+SYSCTL_CONST_STRING(_hw, HW_MACHINE, machine, CTLFLAG_RD | CTLFLAG_CAPRD,
+    machine, "Machine class");
 
 struct pcpu __pcpu[MAXCPU];
 struct pcpu *wasm_pcpu = &__pcpu[0];

@@ -3,7 +3,8 @@
  *
  * Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
  *
- * Device configuration, as on arm64: configure the bus tree, then enable
+ * Device configuration, as on arm64: add nexus0, the root of the host's
+ * devices (nexus.c), configure the bus tree, then enable
  * interrupt reception (the poll points), finish the console and leave the
  * cold boot state.
  */
@@ -15,6 +16,13 @@
 #include <sys/kernel.h>
 
 #include <machine/cpufunc.h>
+
+static void
+configure_first(void *dummy __unused)
+{
+	device_add_child(root_bus, "nexus", 0);
+}
+SYSINIT(configure1, SI_SUB_CONFIGURE, SI_ORDER_FIRST, configure_first, NULL);
 
 static void
 configure(void *dummy __unused)

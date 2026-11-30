@@ -24,6 +24,7 @@ wasm/wasm/link_wasm.c		standard
 wasm/wasm/locore.c		standard	no-obj
 wasm/wasm/machdep.c		standard
 wasm/wasm/multi3.c		standard
+wasm/wasm/nexus.c		standard
 wasm/wasm/pmap.c		standard
 wasm/wasm/ptrace_machdep.c	standard
 wasm/wasm/sigtramp.c		standard

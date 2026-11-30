@@ -11,12 +11,17 @@
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/bus.h>
+#include <sys/clock.h>
 #include <sys/kernel.h>
+#include <sys/module.h>
 #include <sys/timeet.h>
 #include <sys/timetc.h>
 
 #include <machine/cpu.h>
 #include <machine/wasm.h>
+
+#include "clock_if.h"
 
 /*
  * The timecounter counts microseconds in 32 bits, so it wraps after about
@@ -123,3 +128,64 @@ DELAY(int usec)
 	while (wasm_monotonic_ns() < end)
 		cpu_spinwait();
 }
+
+/*
+ * The time-of-day clock is the host's realtime clock. The host's clock is
+ * not the kernel's to set, so settime does nothing.
+ */
+static void
+wasmrtc_identify(driver_t *driver __unused, device_t parent)
+{
+	if (device_find_child(parent, "wasmrtc", DEVICE_UNIT_ANY) == NULL)
+		BUS_ADD_CHILD(parent, 0, "wasmrtc", DEVICE_UNIT_ANY);
+}
+
+static int
+wasmrtc_probe(device_t dev)
+{
+	device_set_desc(dev, "Host realtime clock");
+	return (BUS_PROBE_DEFAULT);
+}
+
+static int
+wasmrtc_attach(device_t dev)
+{
+	clock_register(dev, 1);
+	return (0);
+}
+
+static int
+wasmrtc_gettime(device_t dev __unused, struct timespec *ts)
+{
+	uint64_t ns;
+
+	ns = wasm_realtime_ns();
+	if (ns == 0)
+		return (EINVAL);
+	ts->tv_sec = ns / 1000000000;
+	ts->tv_nsec = ns % 1000000000;
+	return (0);
+}
+
+static int
+wasmrtc_settime(device_t dev __unused, struct timespec *ts __unused)
+{
+	return (0);
+}
+
+static device_method_t wasmrtc_methods[] = {
+	DEVMETHOD(device_identify,	wasmrtc_identify),
+	DEVMETHOD(device_probe,		wasmrtc_probe),
+	DEVMETHOD(device_attach,	wasmrtc_attach),
+	DEVMETHOD(clock_gettime,	wasmrtc_gettime),
+	DEVMETHOD(clock_settime,	wasmrtc_settime),
+	DEVMETHOD_END
+};
+
+static driver_t wasmrtc_driver = {
+	"wasmrtc",
+	wasmrtc_methods,
+	0
+};
+
+DRIVER_MODULE(wasmrtc, nexus, wasmrtc_driver, 0, 0);

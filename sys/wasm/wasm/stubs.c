@@ -28,9 +28,6 @@
 _Static_assert(__offsetof(struct pcpu, pc_curthread) == 0,
     "pc_curthread is not first in struct pcpu");
 
-/* uname -m: the user ABI is FreeBSD/arm64. */
-const char machine[] = "arm64";
-
 #define	NOTYET(name)	panic("%s: not implemented on wasm", name)
 
 int

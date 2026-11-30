@@ -175,8 +175,11 @@ user_fault(struct thread *td, struct trapframe *tf, uint64_t addr,
 		return;
 	}
 
-	/* Referenced and dirty bits are kept in software (pmap_fault). */
-	if (pmap_fault(map->pmap, addr, ftype) == KERN_SUCCESS)
+	/*
+	 * Referenced and dirty bits are kept in software: pmap_fault()
+	 * returns nonzero when setting them was all the access needed.
+	 */
+	if (pmap_fault(map->pmap, addr, ftype))
 		return;
 
 	error = vm_fault_trap(map, addr, ftype, VM_FAULT_NORMAL, &sig, &ucode);

@@ -6,6 +6,7 @@
 
 cpu		WASM
 ident		UNKERNEL
+hints		"UNKERNEL.hints"
 
 makeoptions	DEBUG=-g
 makeoptions	WITH_CTF=0
