@@ -273,6 +273,19 @@ again:
 #else
 	exec_map_entries = 2 * mp_ncpus + 4;
 #endif
+#ifdef VM_KVA_FLAT
+	/*
+	 * Without an MMU the exec argument buffers and pipe buffers are wired
+	 * kernel memory rather than pageable submaps, which would fault their
+	 * pages in on first touch.  Keep fewer argument buffers, since each
+	 * one is wired.
+	 */
+	exec_map_entries = mp_ncpus + 1;
+	exec_map_entry_size = round_page(PATH_MAX + ARG_MAX);
+	exec_map_guard_pages = 0;
+	TSEXIT();
+	return;
+#endif
 	exec_map_entry_size = round_page(PATH_MAX + ARG_MAX);
 	exec_map_guard_pages = 1;
 	TUNABLE_INT_FETCH("vm.exec_map_guard_pages", &exec_map_guard_pages);

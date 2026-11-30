@@ -597,10 +597,20 @@ retry:
 		return (ENOMEM);
 	}
 
+	/*
+	 * pipe_map is pageable and needs an MMU.  Under VM_KVA_FLAT the
+	 * buffer is wired kernel memory instead, and the limit check is not
+	 * serialized by the map lock, so amountpipekva may overshoot
+	 * maxpipekva by a few buffers.
+	 */
+#ifndef VM_KVA_FLAT
 	vm_map_lock(pipe_map);
+#endif
 	if (maxpipekva / 100 * (100 - pipebuf_reserv) < amountpipekva + size &&
 	    priv_check(curthread, PRIV_PIPEBUF) != 0) {
+#ifndef VM_KVA_FLAT
 		vm_map_unlock(pipe_map);
+#endif
 		chgpipecnt(cpipe->pipe_pair->pp_owner->cr_ruidinfo, -size, 0);
 		if (cpipe->pipe_buffer.buffer == NULL &&
 		    size > SMALL_PIPE_SIZE) {
@@ -610,9 +620,14 @@ retry:
 		}
 		return (ENOMEM);
 	}
+#ifdef VM_KVA_FLAT
+	buffer = kmem_malloc(size, M_NOWAIT | M_ZERO);
+	error = buffer != NULL ? KERN_SUCCESS : KERN_NO_SPACE;
+#else
 	error = vm_map_find_locked(pipe_map, NULL, 0, (vm_offset_t *)&buffer,
 	    size, 0, VMFS_ANY_SPACE, VM_PROT_RW, VM_PROT_RW, 0);
 	vm_map_unlock(pipe_map);
+#endif
 	if (error != KERN_SUCCESS) {
 		chgpipecnt(cpipe->pipe_pair->pp_owner->cr_ruidinfo, -size, 0);
 		if (cpipe->pipe_buffer.buffer == NULL &&
@@ -1694,9 +1709,14 @@ pipe_free_kmem(struct pipe *cpipe)
 		atomic_subtract_long(&amountpipekva, cpipe->pipe_buffer.size);
 		chgpipecnt(cpipe->pipe_pair->pp_owner->cr_ruidinfo,
 		    -cpipe->pipe_buffer.size, 0);
+#ifdef VM_KVA_FLAT
+		/* Wired buffer from pipespace_new(). */
+		kmem_free(cpipe->pipe_buffer.buffer, cpipe->pipe_buffer.size);
+#else
 		vm_map_remove(pipe_map,
 		    (vm_offset_t)cpipe->pipe_buffer.buffer,
 		    (vm_offset_t)cpipe->pipe_buffer.buffer + cpipe->pipe_buffer.size);
+#endif
 		cpipe->pipe_buffer.buffer = NULL;
 	}
 #ifndef PIPE_NODIRECT

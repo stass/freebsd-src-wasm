@@ -1561,8 +1561,17 @@ exec_prealloc_args_kva(void *arg __unused)
 	mtx_init(&exec_args_kva_mtx, "exec args kva", NULL, MTX_DEF);
 	for (i = 0; i < exec_map_entries; i++) {
 		argkva = malloc(sizeof(*argkva), M_PARGS, M_WAITOK);
+#ifdef VM_KVA_FLAT
+		/*
+		 * exec_map is pageable and needs an MMU; without one the
+		 * argument buffers are wired kernel memory.
+		 */
+		argkva->addr = kmem_malloc(exec_map_entry_size,
+		    M_WAITOK | M_ZERO);
+#else
 		argkva->addr = kmap_alloc_wait(exec_map, exec_map_entry_size,
 		    ptoa(exec_map_guard_pages));
+#endif
 		argkva->gen = exec_args_gen;
 		SLIST_INSERT_HEAD(&exec_args_kva_freelist, argkva, next);
 	}
@@ -1592,15 +1601,20 @@ exec_alloc_args_kva(void **cookie)
 static void
 exec_release_args_kva(struct exec_args_kva *argkva, u_int gen)
 {
+#ifndef VM_KVA_FLAT
 	vm_offset_t base;
+#endif
 
-	base = (vm_offset_t)argkva->addr;
 	kasan_mark(argkva->addr, 0, exec_map_entry_size, KASAN_EXEC_ARGS_FREED);
+#ifndef VM_KVA_FLAT
+	/* Under VM_KVA_FLAT the buffers are wired and keep their pages. */
+	base = (vm_offset_t)argkva->addr;
 	if (argkva->gen != gen) {
 		(void)vm_map_madvise(exec_map, base, base + exec_map_entry_size,
 		    MADV_FREE);
 		argkva->gen = gen;
 	}
+#endif
 	if (!atomic_cmpset_ptr((uintptr_t *)DPCPU_PTR(exec_args_kva),
 	    (uintptr_t)NULL, (uintptr_t)argkva)) {
 		mtx_lock(&exec_args_kva_mtx);
