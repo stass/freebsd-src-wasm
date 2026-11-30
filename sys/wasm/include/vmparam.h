@@ -96,61 +96,39 @@
 #define	VM_NFREEORDER		12
 
 /*
- * Enable superpage reservations: 1 level.
+ * No superpages, so no superpage reservations: kwemu honours leaves only at
+ * the last page table level.
  */
 #ifndef	VM_NRESERVLEVEL
-#define	VM_NRESERVLEVEL		1
-#endif
-
-/*
- * Level 0 reservations consist of 512 pages.
- */
-#ifndef	VM_LEVEL_0_ORDER
-#define	VM_LEVEL_0_ORDER	9
+#define	VM_NRESERVLEVEL		0
 #endif
 
 /**
  * Address space layout.
  *
- * RISC-V implements multiple paging modes with different virtual address space
- * sizes: SV32, SV39, SV48 and SV57.  Only SV39 and SV48 are supported by
- * FreeBSD.  SV39 provides a 512GB virtual address space and uses three-level
- * page tables, while SV48 provides a 256TB virtual address space and uses
- * four-level page tables.  64-bit RISC-V implementations are required to provide
- * at least SV39 mode; locore initially enables SV39 mode while bootstrapping
- * page tables, and pmap_bootstrap() optionally switches to SV48 mode.
+ * The kernel and each user process have separate address spaces.
  *
- * The address space is split into two regions at each end of the 64-bit address
- * space; the lower region is for use by user mode software, while the upper
- * region is used for various kernel maps.  The kernel map layout in SV48 mode
- * is currently identical to that used in SV39 mode.
+ * The kernel has no MMU.  All memory it touches is reached through the
+ * direct map, where a virtual address equals the physical address (the
+ * offset in the wasm linear memory):
  *
- * SV39 memory map:
- * 0x0000000000000000 - 0x0000003fffffffff    256GB user map
- * 0x0000004000000000 - 0xffffffbfffffffff    unmappable
- * 0xffffffc000000000 - 0xffffffc7ffffffff    32GB kernel map
- * 0xffffffc800000000 - 0xffffffcfffffffff    32GB unused
- * 0xffffffd000000000 - 0xffffffefffffffff    128GB direct map
- * 0xfffffff000000000 - 0xffffffffffffffff    64GB unused
+ * 0x0000000000000000 - dmap_max_addr         direct map of all memory
+ * 0x0000010000000000 - 0x000001ffffffffff    1TB kernel map (never backed)
  *
- * SV48 memory map:
- * 0x0000000000000000 - 0x00007fffffffffff    128TB user map
- * 0x0000800000000000 - 0xffff7fffffffffff    unmappable
- * 0xffff800000000000 - 0xffffffc7ffffffff    127.75TB hole
- * 0xffffffc000000000 - 0xffffffc7ffffffff    32GB kernel map
- * 0xffffffc800000000 - 0xffffffcfffffffff    32GB unused
- * 0xffffffd000000000 - 0xffffffefffffffff    128GB direct map
- * 0xfffffff000000000 - 0xffffffffffffffff    64GB unused
+ * The kernel map is bookkeeping only: kva_alloc() and kernel_map hand out
+ * addresses there, above the largest possible memory, and no access to
+ * them succeeds.  The boot code checks that memory ends below
+ * VM_MIN_KERNEL_ADDRESS.
  *
- * The kernel is loaded at the beginning of the kernel map.
+ * User address spaces use RISC-V Sv48 page tables, walked by kwemu:
  *
- * We define some interesting address constants:
+ * 0x0000000000000000 - 0x0000ffffffffffff    256TB user map
  *
  * VM_MIN_ADDRESS and VM_MAX_ADDRESS define the start and end of the entire
  * 64 bit address space, mostly just for convenience.
  *
  * VM_MIN_KERNEL_ADDRESS and VM_MAX_KERNEL_ADDRESS define the start and end of
- * mappable kernel virtual address space.
+ * the kernel map.
  *
  * VM_MIN_USER_ADDRESS and VM_MAX_USER_ADDRESS define the start and end of the
  * user address space.
@@ -158,25 +136,19 @@
 #define	VM_MIN_ADDRESS		(0x0000000000000000UL)
 #define	VM_MAX_ADDRESS		(0xffffffffffffffffUL)
 
-#define	VM_MIN_KERNEL_ADDRESS	(0xffffffc000000000UL)
-#define	VM_MAX_KERNEL_ADDRESS	(0xffffffc800000000UL)
+#define	VM_MIN_KERNEL_ADDRESS	(0x0000010000000000UL)
+#define	VM_MAX_KERNEL_ADDRESS	(0x0000020000000000UL)
 
-#define	DMAP_MIN_ADDRESS	(0xffffffd000000000UL)
-#define	DMAP_MAX_ADDRESS	(0xfffffff000000000UL)
+#define	DMAP_MIN_ADDRESS	(0x0000000000000000UL)
+#define	DMAP_MAX_ADDRESS	(VM_MIN_KERNEL_ADDRESS)
 
-#define	DMAP_MIN_PHYSADDR	(dmap_phys_base)
+#define	DMAP_MIN_PHYSADDR	(0)
 #define	DMAP_MAX_PHYSADDR	(dmap_phys_max)
 
 /* True if pa is in the dmap range */
-#define	PHYS_IN_DMAP(pa)	((pa) >= DMAP_MIN_PHYSADDR && \
-    (pa) < DMAP_MAX_PHYSADDR)
+#define	PHYS_IN_DMAP(pa)	((vm_paddr_t)(pa) < DMAP_MAX_PHYSADDR)
 /* True if va is in the dmap range */
-#define	VIRT_IN_DMAP(va)						\
-({									\
-	uintptr_t __va = (uintptr_t)(va);				\
-									\
-	__va >= DMAP_MIN_ADDRESS && __va < (dmap_max_addr);		\
-})
+#define	VIRT_IN_DMAP(va)	((uintptr_t)(va) < dmap_max_addr)
 
 #define	PMAP_HAS_DMAP	1
 #define	PHYS_TO_DMAP_ADDR(pa)						\
@@ -184,7 +156,7 @@
 	KASSERT(PHYS_IN_DMAP(pa),					\
 	    ("%s: PA out of range, PA: 0x%lx", __func__,		\
 	    (vm_paddr_t)(pa)));						\
-	((pa) - dmap_phys_base) + DMAP_MIN_ADDRESS;			\
+	(vm_offset_t)(pa);						\
 })
 #define	PHYS_TO_DMAP(x)		((void *)PHYS_TO_DMAP_ADDR(x))
 
@@ -194,26 +166,18 @@
 									\
 	KASSERT(VIRT_IN_DMAP(_va),					\
 	    ("%s: VA out of range, VA: %p", __func__, (void *)_va));	\
-	(_va - DMAP_MIN_ADDRESS) + dmap_phys_base;			\
+	(vm_paddr_t)_va;						\
 })
 
-#define	VM_MIN_USER_ADDRESS		(0x0000000000000000UL)
-#define	VM_MAX_USER_ADDRESS_SV39	(0x0000004000000000UL)
-#define	VM_MAX_USER_ADDRESS_SV48	(0x0000800000000000UL)
-#define	VM_MAX_USER_ADDRESS		VM_MAX_USER_ADDRESS_SV48
+#define	VM_MIN_USER_ADDRESS	(0x0000000000000000UL)
+#define	VM_MAX_USER_ADDRESS	(0x0001000000000000UL)
 
 #define	VM_MINUSER_ADDRESS	(VM_MIN_USER_ADDRESS)
 #define	VM_MAXUSER_ADDRESS	(VM_MAX_USER_ADDRESS)
 
-#define	KERNBASE		(VM_MIN_KERNEL_ADDRESS)
-#define	SHAREDPAGE_SV39		(VM_MAX_USER_ADDRESS_SV39 - PAGE_SIZE)
-#define	SHAREDPAGE_SV48		(VM_MAX_USER_ADDRESS_SV48 - PAGE_SIZE)
-#define	SHAREDPAGE		SHAREDPAGE_SV48
-#define	USRSTACK_SV39		SHAREDPAGE_SV39
-#define	USRSTACK_SV48		SHAREDPAGE_SV48
-#define	USRSTACK		USRSTACK_SV48
-#define	PS_STRINGS_SV39		(USRSTACK_SV39 - sizeof(struct ps_strings))
-#define	PS_STRINGS_SV48		(USRSTACK_SV48 - sizeof(struct ps_strings))
+#define	KERNBASE		(0)
+#define	SHAREDPAGE		(VM_MAX_USER_ADDRESS - PAGE_SIZE)
+#define	USRSTACK		SHAREDPAGE
 
 /*
  * How many physical pages per kmem arena virtual page.
@@ -241,19 +205,11 @@
 #define UMA_USE_DMAP
 
 #ifndef LOCORE
-extern vm_paddr_t dmap_phys_base;
 extern vm_paddr_t dmap_phys_max;
 extern vm_offset_t dmap_max_addr;
 #endif
 
 #define	ZERO_REGION_SIZE	(64 * 1024)	/* 64KB */
-
-/*
- * The top of KVA is reserved for early device mappings.
- */
-#define	DEVMAP_MAX_VADDR	VM_MAX_KERNEL_ADDRESS
-#define	DEVMAP_MIN_VADDR	(DEVMAP_MAX_VADDR - PMAP_MAPDEV_EARLY_SIZE)
-#define	PMAP_MAPDEV_EARLY_SIZE	(4 * L2_SIZE)
 
 /*
  * No non-transparent large page support in the pmap.

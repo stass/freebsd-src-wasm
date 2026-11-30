@@ -18,5 +18,6 @@ wasm/wasm/exec_machdep.c	standard
 wasm/wasm/locore.c		standard	no-obj
 wasm/wasm/ptrace_machdep.c	standard
 wasm/wasm/sigtramp.c		standard
+wasm/wasm/pmap.c		standard
 wasm/wasm/stubs.c		standard
 wasm/wasm/sys_machdep.c		standard
