@@ -21,6 +21,8 @@ MACHINE_CPU = aim altivec
 MACHINE_CPU = aim altivec vsx vsx2
 . elif ${MACHINE_CPUARCH} == "riscv"
 MACHINE_CPU = riscv
+. elif ${MACHINE_CPUARCH} == "wasm"
+MACHINE_CPU = wasm
 . endif
 .else
 
@@ -307,6 +309,9 @@ MACHINE_CPU += vsx3
 ########## riscv
 . elif ${MACHINE_CPUARCH} == "riscv"
 MACHINE_CPU = riscv
+########## wasm
+. elif ${MACHINE_CPUARCH} == "wasm"
+MACHINE_CPU = wasm
 . endif
 .endif
 
