@@ -128,7 +128,7 @@ g_is_geom_thread(struct thread *td)
 }
 
 static void
-geom_shutdown(void *foo __unused)
+geom_shutdown(void *foo __unused, int howto __unused)
 {
 
 	g_shutdown = 1;

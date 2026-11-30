@@ -137,8 +137,20 @@ do {									\
 		_EVENTHANDLER_INVOKE(name, _el , ## __VA_ARGS__);	\
 } while (0)
 
+#ifdef __wasm__
+/*
+ * wasm checks the type of every indirect call, so a handler whose type
+ * differs from the list's traps when the event is invoked. Convert it to
+ * the list's type here, where -Wcast-function-type-strict can see both.
+ */
+#define EVENTHANDLER_REGISTER(name, func, arg, priority)		\
+	eventhandler_register(NULL, #name,				\
+	    (void *)(__typeof(((struct eventhandler_entry_ ## name *)0)->eh_func))\
+	    (func), arg, priority)
+#else
 #define EVENTHANDLER_REGISTER(name, func, arg, priority)		\
 	eventhandler_register(NULL, #name, func, arg, priority)
+#endif
 
 #define EVENTHANDLER_DEREGISTER(name, tag) 				\
 do {									\

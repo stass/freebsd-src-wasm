@@ -309,7 +309,7 @@ static int hash_alloc(struct uma_hash *, u_int);
 static int hash_expand(struct uma_hash *, struct uma_hash *);
 static void hash_free(struct uma_hash *hash);
 static void uma_timeout(void *, int);
-static void uma_shutdown(void);
+static void uma_shutdown(void *, int);
 static void *zone_alloc_item(uma_zone_t, void *, int, int);
 static void zone_free_item(uma_zone_t, void *, void *, enum zfreeskip);
 static int zone_alloc_limit(uma_zone_t zone, int count, int flags);
@@ -3288,7 +3288,7 @@ uma_startup4(void *arg __unused)
 SYSINIT(uma_startup4, SI_SUB_TASKQ, SI_ORDER_ANY, uma_startup4, NULL);
 
 static void
-uma_shutdown(void)
+uma_shutdown(void *arg __unused, int howto __unused)
 {
 
 	booted = BOOT_SHUTDOWN;
