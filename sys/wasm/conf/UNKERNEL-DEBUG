@@ -1,0 +1,11 @@
+#
+# UNKERNEL-DEBUG -- UNKERNEL with the kernel's run-time assertions, for
+# tests (scripts/kbuild.sh with KB_CONF=UNKERNEL-DEBUG). WITNESS needs
+# stack(9), which the wasm kernel does not have.
+#
+
+include 	UNKERNEL
+ident		UNKERNEL-DEBUG
+
+options 	INVARIANTS
+options 	INVARIANT_SUPPORT
