@@ -21,3 +21,4 @@ wasm/wasm/sigtramp.c		standard
 wasm/wasm/pmap.c		standard
 wasm/wasm/stubs.c		standard
 wasm/wasm/sys_machdep.c		standard
+wasm/wasm/uaccess.c		standard
