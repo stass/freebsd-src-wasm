@@ -191,6 +191,7 @@ user_poll(struct thread *td, struct trapframe *tf)
 	struct trapframe *oframe;
 	uint64_t now;
 
+	KASSERT(wasm_intr_enabled, ("user_poll: interrupts disabled"));
 	oframe = td->td_intr_frame;
 	td->td_intr_frame = tf;
 	wasm_poll_irqs();
@@ -204,9 +205,9 @@ user_poll(struct thread *td, struct trapframe *tf)
 }
 
 /*
- * Run td's user code until it leaves user space for good (exit, exec of
- * an image the kernel cannot run). Called on the thread's own wasm stack
- * after fork_exit() and after exec. Never returns.
+ * Run td's user code. Called on the thread's own wasm stack after
+ * fork_exit(); exec returns through syscallret() into the same loop, and
+ * exit switches away for good. Never returns.
  */
 void
 wasm_user_mode(struct thread *td)
@@ -219,18 +220,18 @@ wasm_user_mode(struct thread *td)
 	tf = td->td_frame;
 	if (cpu->budget == 0)
 		cpu->budget = KW_SLICE;
+	/* The frame is a user frame from here on, also before the first run. */
+	tf->tf_flags = TF_USER;
 
 	for (;;) {
 		/* Leave the kernel: deliver pending ASTs (signals, preemption). */
 		while (td->td_ast != 0)
 			ast(tf);
-		tf->tf_flags = 0;
 		/* kwemu requires the PSTATE bits other than NZCV to be zero. */
 		tf->tf_spsr &= PSR_NZCV;
 
 		ev = kw_run(cpu, (struct kw_regs *)tf);
 
-		tf->tf_flags = TF_USER;
 		tf->tf_esr = ev;
 		tf->tf_far = cpu->ev.addr;
 		kw_clear_reservation(cpu);
@@ -261,6 +262,10 @@ wasm_user_mode(struct thread *td)
 			    (void *)cpu->ev.addr, ev);
 			userret(td, tf);
 			break;
+		/*
+		 * After a slice or an interrupt, userret() runs as after any
+		 * other kernel entry; it also resets td_pticks.
+		 */
 		case KW_EV_BUDGET:
 			cpu->budget = KW_SLICE;
 			user_poll(td, tf);

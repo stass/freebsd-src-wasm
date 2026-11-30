@@ -20,11 +20,13 @@ SYSTEM_DEP:=	${SYSTEM_DEP:N${LDSCRIPT}:Nforce-dynamic-hack.pico}
 WASM_LD?=	wasm-ld
 # Linear memory at address 0 is ordinary memory, so a NULL dereference does
 # not fault. Keep the first 64 KiB unused (and zero), so NULL->field reads
-# zero instead of live data and writes there corrupt nothing in use.
+# zero instead of live data and writes there corrupt nothing in use: data
+# starts at 64 KiB and the boot stack follows it (--no-stack-first; wasm-ld
+# puts the stack first by default).
 # The exports are unkernel's host contract (js/core/kernel.ts): the entry
 # points, the word of pending host interrupts and the end of the image.
 WASM_LDFLAGS?=	-mwasm64 --no-entry --import-memory --gc-sections \
-		--global-base=65536 -z stack-size=65536 \
+		--global-base=65536 --no-stack-first -z stack-size=65536 \
 		--export=_start --export=ret_from_fork \
 		--export=wasm_host_irqs --export=__heap_base \
 		--export-table

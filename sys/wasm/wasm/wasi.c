@@ -103,7 +103,7 @@ wasm_write(int fd, const void *buf, size_t count)
 		if (wasi_fd_write(fd, wasi_ptr(&wasi_iov), 1,
 		    wasi_ptr(&wasi_nbytes)) != 0)
 			return (done != 0 ? (ssize_t)done : -1);
-		if (wasi_nbytes == 0)
+		if (wasi_nbytes == 0 || wasi_nbytes > n)
 			break;
 	}
 	return (done);
@@ -200,8 +200,8 @@ wasm_console_read(void *buf, size_t count)
 	err = wasi_fd_read(0, wasi_ptr(&wasi_iov), 1, wasi_ptr(&wasi_nbytes));
 	if (err == WASI_EAGAIN)
 		return (0);
-	if (err != 0 || wasi_nbytes == 0) {
-		/* End of file: a closed stdin stays readable forever. */
+	if (err != 0 || wasi_nbytes == 0 || wasi_nbytes > wasi_iov.buf_len) {
+		/* End of file (or a bad count): stop reading stdin. */
 		wasi_stdin_gone = true;
 		return (0);
 	}
@@ -263,6 +263,8 @@ wasm_cmdline(char *buf, size_t size)
 	lo = (uintptr_t)wasi_argv_buf;
 	hi = lo + sizeof(wasi_argv_buf);
 	len = 0;
+	if (size == 0)
+		return (0);
 	buf[0] = '\0';
 	if (wasi_args_sizes_get(wasi_ptr(&wasi_argc),
 	    wasi_ptr(&wasi_argv_size)) != 0)
@@ -281,7 +283,13 @@ wasm_cmdline(char *buf, size_t size)
 			continue;
 		n = snprintf(buf + len, size - len, "%s%.*s",
 		    len != 0 ? " " : "", (int)(hi - arg), (const char *)arg);
-		len += MIN((size_t)n, size - len - 1);
+		if ((size_t)n >= size - len) {
+			/* Never act on a truncated name=value. */
+			printf("wasi: command line too long, ignored\n");
+			buf[0] = '\0';
+			return (0);
+		}
+		len += n;
 	}
 	return (len);
 }
@@ -305,6 +313,10 @@ wasm_initrd_size(void)
 	uint32_t dir;
 	int err;
 
+	if (wasi_initrd_open) {
+		wasi_fd_close(wasi_initrd_fd);
+		wasi_initrd_open = false;
+	}
 	for (dir = 3; dir < 3 + 64; dir++) {
 		err = wasi_fd_prestat_get(dir, wasi_ptr(&wasi_prestat));
 		if (err == WASI_EBADF)
@@ -342,7 +354,8 @@ wasm_initrd_read(void *buf, uint64_t size)
 		wasi_iov.buf = wasi_ptr((uint8_t *)buf + done);
 		wasi_iov.buf_len = MIN(size - done, (uint64_t)1 << 30);
 		if (wasi_fd_read(wasi_initrd_fd, wasi_ptr(&wasi_iov), 1,
-		    wasi_ptr(&wasi_nbytes)) != 0 || wasi_nbytes == 0)
+		    wasi_ptr(&wasi_nbytes)) != 0 || wasi_nbytes == 0 ||
+		    wasi_nbytes > wasi_iov.buf_len)
 			break;
 	}
 	wasi_fd_close(wasi_initrd_fd);

@@ -8,8 +8,8 @@
  * The host calls the exported _start() (locore.c) on a fresh wasm stack;
  * it runs initwasm() and then mi_startup(). Physical memory is the wasm
  * linear memory: physical address == kernel virtual address, from 0 to
- * memory.size. The kernel image (data, bss and the boot stack) sits at its
- * bottom, above an unused first 64 KiB (Makefile.wasm).
+ * memory.size. The kernel image (data, bss, then the boot stack) sits at
+ * its bottom, above an unused first 64 KiB (Makefile.wasm).
  */
 
 #include "opt_md.h"
@@ -56,7 +56,7 @@ extern char __stack_low[], __stack_high[], __heap_base[];
 struct pcpu __pcpu[MAXCPU];
 struct pcpu *wasm_pcpu = &__pcpu[0];
 
-/* Interrupts start disabled; mi_startup() enables them. */
+/* Interrupts start disabled; configure_final() (autoconf.c) enables them. */
 int wasm_intr_enabled;
 
 /* Pending host interrupts: the host sets bits (machine/wasm.h). */
@@ -69,7 +69,7 @@ static struct trapframe proc0_tf;
 static struct pcb pcb0;
 
 static char static_kenv[PAGE_SIZE];
-static char wasm_cmdline_buf[1024];
+static char wasm_cmdline_buf[4096];
 
 struct kva_md_info kmi;
 
@@ -130,6 +130,12 @@ wasm_poll_irqs(void)
 	td->td_intr_nesting_level--;
 	critical_exit();
 	intr_enable();
+}
+
+void
+wasm_spinwait(void)
+{
+	wasm_poll_irqs();
 }
 
 int
@@ -258,6 +264,9 @@ cpu_throw(struct thread *old, struct thread *new)
 	PCPU_SET(curpcb, pcb);
 	pmap_activate_sw(new);
 
+	/* The host drops old's wasm stack; a recycled old starts afresh. */
+	if (old != NULL)
+		old->td_pcb->pcb_flags &= ~PCB_STARTED;
 	wasm_arch_switch(old, new, isnew, 1);
 	panic("cpu_throw: a dead thread ran again");
 }
@@ -290,6 +299,8 @@ wasm_thread_start(struct thread *prev __unused, struct thread *td)
 static void
 init_proc0(void)
 {
+	if ((uintptr_t)__stack_low < 65536)
+		panic("initwasm: the boot stack overlaps the unused first 64 KiB");
 	proc_linkup0(&proc0, &thread0);
 	thread0.td_kstack = __stack_low;
 	thread0.td_kstack_pages = (__stack_high - __stack_low) / PAGE_SIZE;
@@ -375,6 +386,8 @@ initwasm(void)
 	PCPU_SET(curthread, &thread0);
 
 	init_kenv();
+	/* The console needs nothing else, so that early panics are seen. */
+	cninit();
 	init_physmem();
 
 	sched_instance_select();
@@ -384,7 +397,6 @@ initwasm(void)
 	pmap_bootstrap();
 	physmem_init_kernel_globals();
 
-	cninit();
 	init_proc0();
 
 	/* pmap_bootstrap() took msgbufp and the dpcpu area from memory. */

@@ -19,18 +19,20 @@
 #include <machine/wasm.h>
 
 /*
- * The timecounter counts 1/16 ns units in 32 bits, so it wraps after
- * about 68 s; the event timer never waits longer than WASM_ET_MAX_NS, so
- * the clock code reads it far more often than that.
+ * The timecounter counts microseconds in 32 bits, so it wraps after about
+ * 71 minutes. tc_windup() must run more often than that; it runs at least
+ * every WASM_ET_MAX_NS while the host lets the kernel run, and a host
+ * that stops the kernel longer (a suspended browser tab, a sleeping
+ * machine) loses whole wraps of time. Host clocks are microsecond-coarse,
+ * so nothing finer is lost.
  */
-#define	WASM_TC_SHIFT	4
-#define	WASM_TC_FREQ	(1000000000ULL >> WASM_TC_SHIFT)
+#define	WASM_TC_FREQ	1000000ULL
 #define	WASM_ET_MAX_NS	1000000000ULL
 
 static u_int
 wasm_tc_get_timecount(struct timecounter *tc __unused)
 {
-	return ((u_int)(wasm_monotonic_ns() >> WASM_TC_SHIFT));
+	return ((u_int)(wasm_monotonic_ns() / 1000));
 }
 
 static struct timecounter wasm_timecounter = {
@@ -119,5 +121,5 @@ DELAY(int usec)
 		return;
 	end = wasm_monotonic_ns() + (uint64_t)usec * 1000;
 	while (wasm_monotonic_ns() < end)
-		;
+		cpu_spinwait();
 }

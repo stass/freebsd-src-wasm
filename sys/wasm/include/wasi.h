@@ -9,7 +9,7 @@
  * the wasm64 build. Pass pointers through wasi_ptr(), which stops the kernel
  * if an address does not fit (only possible with a memory64 kernel and more
  * than 4 GiB of RAM). Buffers that may live anywhere in RAM go through the
- * bounce buffer in arch/wasm/kernel/wasi.c instead; fixed-size arguments use
+ * bounce buffer in sys/wasm/wasm/wasi.c instead; fixed-size arguments use
  * static storage in the kernel image, which is always below 4 GiB.
  */
 

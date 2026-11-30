@@ -19,7 +19,11 @@
 
 #define	cpu_getstack(td)	((td)->td_frame->tf_sp)
 #define	cpu_setstack(td, sp)	((td)->td_frame->tf_sp = (sp))
-#define	cpu_spinwait()		/* nothing */
+/*
+ * A spin wait is a poll point: with polled interrupts, whatever the loop
+ * waits for may need a timer or a host interrupt to happen.
+ */
+#define	cpu_spinwait()		wasm_spinwait()
 #define	cpu_lock_delay()	DELAY(1)
 
 #ifdef _KERNEL
@@ -28,6 +32,7 @@
 void	cpu_halt(void) __dead2;
 void	cpu_reset(void) __dead2;
 void	fork_trampoline(void);
+void	wasm_spinwait(void);
 int	cpu_est_clockrate(int cpu_id, uint64_t *rate);
 
 /* Nanoseconds of the host's monotonic clock. */
