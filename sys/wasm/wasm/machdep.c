@@ -68,6 +68,12 @@ int wasm_intr_enabled;
 /* Pending host interrupts: the host sets bits (machine/wasm.h). */
 volatile uint32_t wasm_host_irqs;
 
+/* The handler of each host interrupt bit (wasm_intr_establish()). */
+static struct {
+	void	(*fn)(void *);
+	void	*arg;
+} wasm_intr_handlers[WASM_NIRQ];
+
 int early_boot = 1;
 int cold = 1;
 
@@ -100,10 +106,37 @@ cpu_startup(void *dummy __unused)
 SYSINIT(cpu, SI_SUB_CPU, SI_ORDER_FIRST, cpu_startup, NULL);
 
 /*
+ * Install the handler of host interrupt bit irq. It runs as an interrupt
+ * filter does: from wasm_poll_irqs(), in a critical section with
+ * interrupts disabled, so it may take only spin mutexes and must not
+ * sleep; work that needs more goes to a taskqueue or a software interrupt.
+ * Each bit has at most one handler.
+ */
+int
+wasm_intr_establish(int irq, void (*fn)(void *), void *arg)
+{
+	register_t s;
+	int error;
+
+	if (irq < 0 || irq >= WASM_NIRQ || fn == NULL)
+		return (EINVAL);
+	error = 0;
+	s = intr_disable();
+	if (wasm_intr_handlers[irq].fn != NULL)
+		error = EBUSY;
+	else {
+		wasm_intr_handlers[irq].fn = fn;
+		wasm_intr_handlers[irq].arg = arg;
+	}
+	intr_restore(s);
+	return (error);
+}
+
+/*
  * Take the pending host interrupts and expired timers. Runs at the poll
- * points (the idle loop, between slices of user code) with interrupts
- * enabled, as an interrupt would arrive: in a critical section, with a
- * trap frame that says whether the CPU was in user mode.
+ * points (the idle loop, between slices of user code, spin waits) with
+ * interrupts enabled, as an interrupt would arrive: in a critical section,
+ * with a trap frame that says whether the CPU was in user mode.
  */
 void
 wasm_poll_irqs(void)
@@ -111,6 +144,7 @@ wasm_poll_irqs(void)
 	struct trapframe kframe, *oframe;
 	struct thread *td;
 	uint32_t irqs;
+	int irq;
 
 	if (!wasm_intr_enabled)
 		return;
@@ -127,10 +161,15 @@ wasm_poll_irqs(void)
 	wasm_clock_poll();
 	irqs = __atomic_exchange_n(&wasm_host_irqs, 0, __ATOMIC_RELAXED);
 	/*
-	 * The console polls its input with a callout, so its bit needs no
-	 * handler; the other devices come with their drivers.
+	 * A bit without a handler is dropped: the console, for one, polls
+	 * its input with a callout.
 	 */
-	(void)irqs;
+	while (irqs != 0) {
+		irq = ffs(irqs) - 1;
+		irqs &= ~(1u << irq);
+		if (wasm_intr_handlers[irq].fn != NULL)
+			wasm_intr_handlers[irq].fn(wasm_intr_handlers[irq].arg);
+	}
 
 	td->td_intr_frame = oframe;
 	td->td_intr_nesting_level--;

@@ -54,7 +54,8 @@ int	wasm_initrd_read(void *buf, uint64_t size);
 void	wasm_halt(int code) __dead2;
 void	wasm_panic(const char *msg) __dead2;
 
-/* machdep.c: take pending host interrupts. */
+/* machdep.c: host interrupt handlers; take pending host interrupts. */
+int	wasm_intr_establish(int irq, void (*fn)(void *), void *arg);
 void	wasm_poll_irqs(void);
 /* clock.c: run the event timer if its deadline has passed. */
 void	wasm_clock_poll(void);
