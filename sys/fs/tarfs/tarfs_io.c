@@ -40,6 +40,9 @@
 #include <sys/uio.h>
 #include <sys/vnode.h>
 
+#include <vm/vm.h>
+#include <vm/vm_param.h>
+
 #if defined(ZSTDIO)
 #define TARFS_ZIO 1
 #else
@@ -574,6 +577,19 @@ tarfs_zstrategy(struct vop_strategy_args *ap)
 	size_t len;
 	int error;
 
+#ifdef VM_KVA_FLAT
+	/*
+	 * Without an MMU an unmapped buffer cannot be mapped for the read,
+	 * so page-ins of the decompressed stream itself fail.  tarfs reads
+	 * the stream with VOP_READ, which does not get here.
+	 */
+	if (!buf_mapped(bp)) {
+		bp->b_ioflags |= BIO_ERROR;
+		bp->b_error = EIO;
+		bp->b_flags |= B_DONE;
+		return (0);
+	}
+#endif
 	iov.iov_base = bp->b_data;
 	iov.iov_len = bp->b_bcount;
 	off = bp->b_iooffset;

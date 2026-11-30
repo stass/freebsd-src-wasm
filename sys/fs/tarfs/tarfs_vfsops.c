@@ -1023,6 +1023,13 @@ tarfs_mount(struct mount *mp)
 	/* Unconditionally mount as read-only */
 	MNT_ILOCK(mp);
 	mp->mnt_flag |= (MNT_LOCAL | MNT_RDONLY);
+#ifdef VM_KVA_FLAT
+	/*
+	 * Page-ins of mapped buffers need an MMU; tarfs_strategy() reads
+	 * unmapped buffers through the direct map.
+	 */
+	mp->mnt_kern_flag |= MNTK_UNMAPPED_BUFS;
+#endif
 	MNT_IUNLOCK(mp);
 
 	vfs_getnewfsid(mp);

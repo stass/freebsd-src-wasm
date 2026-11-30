@@ -865,8 +865,33 @@ static int
 mdstart_preload(struct md_s *sc, struct bio *bp)
 {
 	uint8_t *p;
+#ifdef VM_KVA_FLAT
+	uint8_t *q;
+	off_t done, n, ma_offs;
+#endif
 
 	p = sc->s_preload.pl_ptr + bp->bio_offset;
+#ifdef VM_KVA_FLAT
+	/*
+	 * Without an MMU GEOM cannot map an unmapped bio for us; copy each
+	 * page through the direct map instead.
+	 */
+	if ((bp->bio_flags & BIO_UNMAPPED) != 0) {
+		ma_offs = bp->bio_ma_offset;
+		for (done = 0; done < bp->bio_length; done += n, ma_offs += n) {
+			n = MIN(PAGE_SIZE - (ma_offs & PAGE_MASK),
+			    bp->bio_length - done);
+			q = (uint8_t *)PHYS_TO_DMAP(VM_PAGE_TO_PHYS(
+			    bp->bio_ma[atop(ma_offs)])) + (ma_offs & PAGE_MASK);
+			if (bp->bio_cmd == BIO_READ)
+				bcopy(p + done, q, n);
+			else if (bp->bio_cmd == BIO_WRITE)
+				bcopy(q, p + done, n);
+		}
+		bp->bio_resid = 0;
+		return (0);
+	}
+#endif
 	switch (bp->bio_cmd) {
 	case BIO_READ:
 		if ((bp->bio_flags & BIO_VLIST) != 0) {
@@ -972,6 +997,26 @@ mdstart_vnode(struct md_s *sc, struct bio *bp)
 		}
 		auio.uio_iovcnt = piov - auio.uio_iov;
 		piov = auio.uio_iov;
+#ifdef VM_KVA_FLAT
+	} else if ((bp->bio_flags & BIO_UNMAPPED) != 0) {
+		/*
+		 * Without an MMU the pages cannot be mapped into the
+		 * s_vnode.kva window, so the branch below is not taken.  Pass
+		 * one iovec per page at its direct map address instead.
+		 */
+		piov = malloc(sizeof(*piov) * bp->bio_ma_n, M_MD, M_WAITOK);
+		auio.uio_iov = piov;
+		while (len > 0) {
+			piov->iov_base = (char *)PHYS_TO_DMAP(VM_PAGE_TO_PHYS(
+			    bp->bio_ma[atop(ma_offs)])) + (ma_offs & PAGE_MASK);
+			piov->iov_len = MIN(len, PAGE_SIZE - (ma_offs & PAGE_MASK));
+			len -= piov->iov_len;
+			ma_offs += piov->iov_len;
+			piov++;
+		}
+		auio.uio_iovcnt = piov - auio.uio_iov;
+		piov = auio.uio_iov;
+#endif
 	} else if ((bp->bio_flags & BIO_UNMAPPED) != 0) {
 		bp->bio_resid = len;
 unmapped_step:
@@ -1342,6 +1387,11 @@ mdinit(struct md_s *sc)
 		pp->flags |= G_PF_ACCEPT_UNMAPPED;
 		break;
 	case MD_PRELOAD:
+#ifdef VM_KVA_FLAT
+		/* mdstart_preload() copies unmapped bios by page. */
+		pp->flags |= G_PF_ACCEPT_UNMAPPED;
+		break;
+#endif
 	case MD_NULL:
 		break;
 	}

@@ -751,11 +751,35 @@ g_io_transient_map_bio(struct bio *bp)
 	vm_offset_t addr;
 	long size;
 	u_int retried;
+#ifdef VM_KVA_FLAT
+	int i;
+#endif
 
 	KASSERT(unmapped_buf_allowed, ("unmapped disabled"));
 
 	size = round_page(bp->bio_ma_offset + bp->bio_length);
 	KASSERT(size / PAGE_SIZE == bp->bio_ma_n, ("Bio too short %p", bp));
+#ifdef VM_KVA_FLAT
+	/*
+	 * Without an MMU a bio can be mapped only at the direct map address
+	 * of physically contiguous pages; fail any other.  biodone() leaves
+	 * transient_arena alone for these.
+	 */
+	for (i = 1; i < bp->bio_ma_n; i++) {
+		if (VM_PAGE_TO_PHYS(bp->bio_ma[i]) !=
+		    VM_PAGE_TO_PHYS(bp->bio_ma[0]) + ptoa(i)) {
+			atomic_add_int(&transient_map_hard_failures, 1);
+			return (EDEADLK);
+		}
+	}
+	atomic_add_long(&transient_maps, 1);
+	atomic_add_int(&inflight_transient_maps, 1);
+	bp->bio_data = (caddr_t)PHYS_TO_DMAP(VM_PAGE_TO_PHYS(bp->bio_ma[0])) +
+	    bp->bio_ma_offset;
+	bp->bio_flags |= BIO_TRANSIENT_MAPPING;
+	bp->bio_flags &= ~BIO_UNMAPPED;
+	return (EJUSTRETURN);
+#endif
 	addr = 0;
 	retried = 0;
 	atomic_add_long(&transient_maps, 1);

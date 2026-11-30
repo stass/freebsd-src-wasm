@@ -40,6 +40,10 @@
 #include <sys/proc.h>
 #include <sys/vnode.h>
 
+#include <vm/vm.h>
+#include <vm/vm_param.h>
+#include <vm/vm_page.h>
+
 #include <fs/tarfs/tarfs.h>
 #include <fs/tarfs/tarfs_dbg.h>
 
@@ -625,6 +629,10 @@ tarfs_strategy(struct vop_strategy_args *ap)
 	off_t off;
 	size_t len;
 	int error;
+#ifdef VM_KVA_FLAT
+	size_t chunk, pgoff;
+	int i;
+#endif
 
 	tnp = VP_TO_TARFS_NODE(ap->a_vp);
 	bp = ap->a_bp;
@@ -648,6 +656,38 @@ tarfs_strategy(struct vop_strategy_args *ap)
 		/* clip to file length */
 		len = tnp->size - off;
 	}
+#ifdef VM_KVA_FLAT
+	if (!buf_mapped(bp)) {
+		/*
+		 * Without an MMU an unmapped buffer cannot be mapped for the
+		 * read.  Read each page through the direct map, with one
+		 * iovec per uio as tarfs_zread() requires.
+		 */
+		error = 0;
+		pgoff = bp->b_offset & PAGE_MASK;
+		for (i = 0; len > 0; i++) {
+			chunk = MIN(len, PAGE_SIZE - pgoff);
+			iov.iov_base = (char *)PHYS_TO_DMAP(
+			    VM_PAGE_TO_PHYS(bp->b_pages[i])) + pgoff;
+			iov.iov_len = chunk;
+			auio.uio_iov = &iov;
+			auio.uio_iovcnt = 1;
+			auio.uio_offset = off;
+			auio.uio_resid = chunk;
+			auio.uio_segflg = UIO_SYSSPACE;
+			auio.uio_rw = UIO_READ;
+			auio.uio_td = curthread;
+			error = tarfs_read_file(tnp, chunk, &auio);
+			bp->b_resid -= chunk - auio.uio_resid;
+			if (error != 0 || auio.uio_resid != 0)
+				break;
+			off += chunk;
+			len -= chunk;
+			pgoff = 0;
+		}
+		goto out;
+	}
+#endif
 	auio.uio_iov = &iov;
 	auio.uio_iovcnt = 1;
 	auio.uio_offset = off;
