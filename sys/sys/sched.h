@@ -360,6 +360,21 @@
 	_SCHED_ITF_NARGS_DISP(_SCHED_ITF_ARGS_PROTO_NONAME,		\
 	    (__VA_ARGS__), (__VA_ARGS__))
 
+#define _SCHED_ITF_ARGS_NAMES_0()
+#define _SCHED_ITF_ARGS_NAMES_1(t1, a1)					\
+	a1
+#define _SCHED_ITF_ARGS_NAMES_2(t1, a1, t2, a2)				\
+	a1, a2
+#define _SCHED_ITF_ARGS_NAMES_3(t1, a1, t2, a2, t3, a3)			\
+	a1, a2, a3
+#define _SCHED_ITF_ARGS_NAMES_4(t1, a1, t2, a2, t3, a3, t4, a4)		\
+	a1, a2, a3, a4
+#define _SCHED_ITF_ARGS_NAMES_ERR(...)					\
+	_SCHED_ITF_ARGS_PAIR_ERR
+#define SCHED_ITF_ARGS_NAMES(...)					\
+	_SCHED_ITF_NARGS_DISP(_SCHED_ITF_ARGS_NAMES,			\
+	    (__VA_ARGS__), (__VA_ARGS__))
+
 #define SCHED_ITF_FIELD_NAME(fn)					\
 	__CONCAT(fn, _impl)
 #define SCHED_ITF_FUNCTION_NAME(fn)					\

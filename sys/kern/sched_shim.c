@@ -55,12 +55,26 @@ dtrace_vtime_switch_func_t	dtrace_vtime_switch_func;
 /*
  * Define dispatchers for all functions described by SCHED_ITF_DISPATCH().
  */
+#ifdef __NO_IFUNC
+/*
+ * Without ifuncs (wasm), each dispatcher calls through active_sched. For
+ * void methods this returns a void expression, which clang accepts.
+ */
+#define DEFINE_SHIM(args, ret_type, fn, ...)				\
+	ret_type							\
+	SCHED_ITF_FUNCTION_NAME(fn)(SCHED_ITF_ARGS_PROTO_NAME(__VA_ARGS__)) \
+	{								\
+		return (active_sched->SCHED_ITF_FIELD_NAME(fn)(		\
+		    SCHED_ITF_ARGS_NAMES(__VA_ARGS__)));		\
+	}
+#else
 #define DEFINE_SHIM(args, ret_type, fn, ...)				\
 	DEFINE_IFUNC(, ret_type, SCHED_ITF_FUNCTION_NAME(fn),		\
 	    (SCHED_ITF_ARGS_PROTO_NAME(__VA_ARGS__)))			\
 	{								\
 		return (active_sched->SCHED_ITF_FIELD_NAME(fn));	\
 	}
+#endif
 SCHED_ITF_DISPATCH(DEFINE_SHIM, );
 #undef DEFINE_SHIM
 
