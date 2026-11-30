@@ -30,6 +30,7 @@ options 	SYSVSEM
 options 	_KPOSIX_PRIORITY_SCHEDULING
 options 	KBD_INSTALL_CDEV
 
+device		kwblk		# host block devices
 device		md
 device		loop
 device		ether
