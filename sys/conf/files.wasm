@@ -16,6 +16,7 @@ libkern/strncmp.c		standard
 wasm/wasm/build_id.S		standard
 wasm/wasm/clock.c		standard
 wasm/wasm/console.c		standard
+wasm/wasm/dump_machdep.c		standard
 wasm/wasm/elf_machdep.c		standard
 wasm/wasm/exec_machdep.c	standard
 wasm/wasm/link_wasm.c		standard

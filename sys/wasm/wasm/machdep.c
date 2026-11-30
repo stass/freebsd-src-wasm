@@ -1,0 +1,358 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+ *
+ * Machine-dependent boot and CPU support for the wasm kernel.
+ *
+ * The host calls the exported _start() (locore.c) on a fresh wasm stack;
+ * it runs initwasm() and then mi_startup(). Physical memory is the wasm
+ * linear memory: physical address == kernel virtual address, from 0 to
+ * memory.size. The kernel image (data, bss and the boot stack) sits at its
+ * bottom, above an unused first 64 KiB (Makefile.wasm).
+ */
+
+#include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/boot.h>
+#include <sys/buf.h>
+#include <sys/bus.h>
+#include <sys/cons.h>
+#include <sys/kdb.h>
+#include <sys/kernel.h>
+#include <sys/ktr.h>
+#include <sys/linker.h>
+#include <sys/lock.h>
+#include <sys/msgbuf.h>
+#include <sys/pcpu.h>
+#include <sys/physmem.h>
+#include <sys/proc.h>
+#include <sys/reboot.h>
+#include <sys/rwlock.h>
+#include <sys/sched.h>
+#include <sys/sysent.h>
+#include <sys/vmmeter.h>
+
+#include <vm/vm.h>
+#include <vm/vm_param.h>
+#include <vm/vm_page.h>
+#include <vm/vm_phys.h>
+#include <vm/pmap.h>
+#include <vm/vm_map.h>
+#include <vm/vm_object.h>
+#include <vm/vm_pager.h>
+
+#include <machine/cpu.h>
+#include <machine/frame.h>
+#include <machine/md_var.h>
+#include <machine/pcb.h>
+#include <machine/wasm.h>
+
+/* Bounds of the boot stack and the end of the image, from wasm-ld. */
+extern char __stack_low[], __stack_high[], __heap_base[];
+
+struct pcpu __pcpu[MAXCPU];
+struct pcpu *wasm_pcpu = &__pcpu[0];
+
+/* Interrupts start disabled; mi_startup() enables them. */
+int wasm_intr_enabled;
+
+/* Pending host interrupts: the host sets bits (machine/wasm.h). */
+volatile uint32_t wasm_host_irqs;
+
+int early_boot = 1;
+int cold = 1;
+
+static struct trapframe proc0_tf;
+static struct pcb pcb0;
+
+static char static_kenv[PAGE_SIZE];
+static char wasm_cmdline_buf[1024];
+
+struct kva_md_info kmi;
+
+void wasm_thread_start(struct thread *, struct thread *);
+struct thread *wasm_arch_switch(struct thread *, struct thread *, int, int);
+
+static void
+cpu_startup(void *dummy __unused)
+{
+	printf("real memory  = %ju (%ju MB)\n", ptoa((uintmax_t)realmem),
+	    ptoa((uintmax_t)realmem) / (1024 * 1024));
+
+	vm_ksubmap_init(&kmi);
+
+	printf("avail memory = %ju (%ju MB)\n",
+	    ptoa((uintmax_t)vm_free_count()),
+	    ptoa((uintmax_t)vm_free_count()) / (1024 * 1024));
+
+	bufinit();
+	vm_pager_bufferinit();
+}
+SYSINIT(cpu, SI_SUB_CPU, SI_ORDER_FIRST, cpu_startup, NULL);
+
+/*
+ * Take the pending host interrupts and expired timers. Runs at the poll
+ * points (the idle loop, between slices of user code) with interrupts
+ * enabled, as an interrupt would arrive: in a critical section, with a
+ * trap frame that says whether the CPU was in user mode.
+ */
+void
+wasm_poll_irqs(void)
+{
+	struct trapframe kframe, *oframe;
+	struct thread *td;
+	uint32_t irqs;
+
+	if (!wasm_intr_enabled)
+		return;
+	td = curthread;
+	intr_disable();
+	critical_enter();
+	td->td_intr_nesting_level++;
+	oframe = td->td_intr_frame;
+	if (oframe == NULL) {
+		memset(&kframe, 0, sizeof(kframe));
+		td->td_intr_frame = &kframe;
+	}
+
+	wasm_clock_poll();
+	irqs = __atomic_exchange_n(&wasm_host_irqs, 0, __ATOMIC_RELAXED);
+	/*
+	 * The console polls its input with a callout, so its bit needs no
+	 * handler; the other devices come with their drivers.
+	 */
+	(void)irqs;
+
+	td->td_intr_frame = oframe;
+	td->td_intr_nesting_level--;
+	critical_exit();
+	intr_enable();
+}
+
+int
+cpu_idle_wakeup(int cpu __unused)
+{
+	return (0);
+}
+
+void
+cpu_idle(int busy)
+{
+	spinlock_enter();
+	if (!busy)
+		cpu_idleclock();
+	if (!sched_runnable())
+		wasm_idle(wasm_clock_timeout());
+	if (!busy)
+		cpu_activeclock();
+	spinlock_exit();
+	wasm_poll_irqs();
+}
+
+void
+cpu_halt(void)
+{
+	intr_disable();
+	wasm_halt(1);
+}
+
+void
+cpu_reset(void)
+{
+	wasm_halt(2);
+}
+
+void
+cpu_flush_dcache(void *ptr __unused, size_t len __unused)
+{
+}
+
+int
+cpu_est_clockrate(int cpu_id __unused, uint64_t *rate __unused)
+{
+	return (EOPNOTSUPP);
+}
+
+void
+cpu_pcpu_init(struct pcpu *pcpu __unused, int cpuid __unused,
+    size_t size __unused)
+{
+}
+
+void
+spinlock_enter(void)
+{
+	struct thread *td;
+	register_t s;
+
+	td = curthread;
+	if (td->td_md.md_spinlock_count == 0) {
+		s = intr_disable();
+		td->td_md.md_spinlock_count = 1;
+		td->td_md.md_saved_intr = s;
+		critical_enter();
+	} else
+		td->td_md.md_spinlock_count++;
+}
+
+void
+spinlock_exit(void)
+{
+	struct thread *td;
+	register_t s;
+
+	td = curthread;
+	s = td->td_md.md_saved_intr;
+	td->td_md.md_spinlock_count--;
+	if (td->td_md.md_spinlock_count == 0) {
+		critical_exit();
+		intr_restore(s);
+	}
+}
+
+/* The kernel has no register context to save for a debugger. */
+void
+makectx(struct trapframe *tf __unused, struct pcb *pcb __unused)
+{
+}
+
+/*
+ * Switch from thread old to thread new. Each thread has its own wasm stack,
+ * so the switch itself is the host's (wasm_arch_switch, swtch.S). It
+ * returns when another thread switches back to old.
+ */
+void
+cpu_switch(struct thread *old, struct thread *new, struct mtx *mtx)
+{
+	struct pcb *pcb;
+	int isnew;
+
+	pcb = new->td_pcb;
+	isnew = (pcb->pcb_flags & PCB_STARTED) == 0;
+	pcb->pcb_flags |= PCB_STARTED;
+
+	PCPU_SET(curthread, new);
+	PCPU_SET(curpcb, pcb);
+	pmap_activate_sw(new);
+	atomic_store_rel_ptr((volatile uintptr_t *)&old->td_lock,
+	    (uintptr_t)mtx);
+
+	wasm_arch_switch(old, new, isnew, 0);
+}
+
+/* As cpu_switch(), for an old thread that never runs again. */
+void
+cpu_throw(struct thread *old, struct thread *new)
+{
+	struct pcb *pcb;
+	int isnew;
+
+	pcb = new->td_pcb;
+	isnew = (pcb->pcb_flags & PCB_STARTED) == 0;
+	pcb->pcb_flags |= PCB_STARTED;
+
+	PCPU_SET(curthread, new);
+	PCPU_SET(curpcb, pcb);
+	pmap_activate_sw(new);
+
+	wasm_arch_switch(old, new, isnew, 1);
+	panic("cpu_throw: a dead thread ran again");
+}
+
+/*
+ * The first code of a new thread, on its own wasm stack (ret_from_fork in
+ * swtch.S). Kernel threads run their function and never return here.
+ */
+static void
+wasm_kthread_start(void *arg, struct trapframe *frame __unused)
+{
+	struct pcb *pcb = ((struct thread *)arg)->td_pcb;
+
+	pcb->pcb_kfunc(pcb->pcb_arg);
+}
+
+void
+wasm_thread_start(struct thread *prev __unused, struct thread *td)
+{
+	struct pcb *pcb = td->td_pcb;
+
+	if (pcb->pcb_kfunc != NULL)
+		fork_exit(wasm_kthread_start, td, td->td_frame);
+	else
+		fork_exit(pcb->pcb_func, pcb->pcb_arg, td->td_frame);
+	/* A user thread, or a kernel thread that became one (init). */
+	wasm_user_mode(td);
+}
+
+static void
+init_proc0(void)
+{
+	proc_linkup0(&proc0, &thread0);
+	thread0.td_kstack = __stack_low;
+	thread0.td_kstack_pages = (__stack_high - __stack_low) / PAGE_SIZE;
+	thread0.td_pcb = &pcb0;
+	thread0.td_pcb->pcb_flags = PCB_STARTED;
+	thread0.td_frame = &proc0_tf;
+	PCPU_SET(curpcb, thread0.td_pcb);
+}
+
+/*
+ * Boot arguments: the host's command line holds kernel environment
+ * variables (name=value) and boot flags (-s, -v, ...).
+ */
+static void
+init_kenv(void)
+{
+	init_static_kenv(static_kenv, sizeof(static_kenv));
+	if (wasm_cmdline(wasm_cmdline_buf, sizeof(wasm_cmdline_buf)) != 0)
+		boothowto |= boot_parse_cmdline(wasm_cmdline_buf);
+}
+
+static void
+init_physmem(void)
+{
+	vm_paddr_t memsize, kernend;
+
+	memsize = (vm_paddr_t)__builtin_wasm_memory_size(0) * 65536;
+	kernend = round_page((vm_paddr_t)(uintptr_t)__heap_base);
+	if (memsize >= VM_MIN_KERNEL_ADDRESS)
+		panic("initwasm: %ju bytes of memory reach the kernel's "
+		    "unbacked address range", (uintmax_t)memsize);
+
+	physmem_hardware_region(0, memsize);
+	/* The unused first 64 KiB and the kernel image. */
+	physmem_exclude_region(0, kernend, EXFLAG_NOALLOC | EXFLAG_NODUMP);
+}
+
+void
+initwasm(void)
+{
+	struct pcpu *pcpup;
+
+	pcpup = &__pcpu[0];
+	pcpu_init(pcpup, 0, sizeof(struct pcpu));
+	wasm_pcpu = pcpup;
+	PCPU_SET(curthread, &thread0);
+
+	init_kenv();
+	init_physmem();
+
+	sched_instance_select();
+	init_param1();
+
+	wasm_kwemu_init();
+	pmap_bootstrap();
+	physmem_init_kernel_globals();
+
+	cninit();
+	init_proc0();
+
+	/* pmap_bootstrap() took msgbufp and the dpcpu area from memory. */
+	msgbufinit(msgbufp, msgbufsize);
+	mutex_init();
+	init_param2(physmem);
+	kdb_init();
+
+	early_boot = 0;
+}
