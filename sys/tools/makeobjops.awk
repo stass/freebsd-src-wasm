@@ -311,7 +311,9 @@ function handle_method (static, doc)
 		printc(format_line(prototype argument_list ")",
 		    line_width, length(prototype)));
 		printc("{");
-		if (ret != "void")
+		if (ret == "int")
+			printc("\treturn (ENXIO);");
+		else if (ret != "void")
 			printc("\treturn ((" ret ")(uintptr_t)ENXIO);");
 		printc("}\n");
 	}

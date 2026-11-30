@@ -274,25 +274,26 @@ eopnotsupp(void)
 /* Define a dead_cdevsw for use when devices leave unexpectedly. */
 
 /*
- * Methods that only return an error, one per method type: a method is
+ * Methods that only return a value (an error, or 0 for null_open and
+ * null_close), one per method type: a method is
  * called through its own type, and a call through a different function
  * type traps on WebAssembly and with CFI.
  */
-#define	DEVSW_ERROR_OPEN(name, error)					\
+#define	DEVSW_STUB_OPEN(name, error)					\
 static int								\
 name(struct cdev *dev __unused, int oflags __unused,			\
     int devtype __unused, struct thread *td __unused)			\
 {									\
 	return (error);							\
 }
-#define	DEVSW_ERROR_RW(name, error)					\
+#define	DEVSW_STUB_RW(name, error)					\
 static int								\
 name(struct cdev *dev __unused, struct uio *uio __unused,		\
     int ioflag __unused)						\
 {									\
 	return (error);							\
 }
-#define	DEVSW_ERROR_IOCTL(name, error)					\
+#define	DEVSW_STUB_IOCTL(name, error)					\
 static int								\
 name(struct cdev *dev __unused, u_long cmd __unused,			\
     caddr_t data __unused, int fflag __unused,				\
@@ -300,14 +301,14 @@ name(struct cdev *dev __unused, u_long cmd __unused,			\
 {									\
 	return (error);							\
 }
-#define	DEVSW_ERROR_POLL(name, error)					\
+#define	DEVSW_STUB_POLL(name, error)					\
 static int								\
 name(struct cdev *dev __unused, int events __unused,			\
     struct thread *td __unused)						\
 {									\
 	return (error);							\
 }
-#define	DEVSW_ERROR_MMAP(name, error)					\
+#define	DEVSW_STUB_MMAP(name, error)					\
 static int								\
 name(struct cdev *dev __unused, vm_ooffset_t offset __unused,		\
     vm_paddr_t *paddr __unused, int nprot __unused,			\
@@ -315,13 +316,13 @@ name(struct cdev *dev __unused, vm_ooffset_t offset __unused,		\
 {									\
 	return (error);							\
 }
-#define	DEVSW_ERROR_KQFILTER(name, error)				\
+#define	DEVSW_STUB_KQFILTER(name, error)				\
 static int								\
 name(struct cdev *dev __unused, struct knote *kn __unused)		\
 {									\
 	return (error);							\
 }
-#define	DEVSW_ERROR_MMAP_SINGLE(name, error)				\
+#define	DEVSW_STUB_MMAP_SINGLE(name, error)				\
 static int								\
 name(struct cdev *cdev __unused, vm_ooffset_t *offset __unused,		\
     vm_size_t size __unused, struct vm_object **object __unused,	\
@@ -330,13 +331,13 @@ name(struct cdev *cdev __unused, vm_ooffset_t *offset __unused,		\
 	return (error);							\
 }
 
-DEVSW_ERROR_OPEN(dead_cdev_open, ENXIO)
-DEVSW_ERROR_OPEN(dead_cdev_close, ENXIO)
-DEVSW_ERROR_RW(dead_cdev_read, ENXIO)
-DEVSW_ERROR_RW(dead_cdev_write, ENXIO)
-DEVSW_ERROR_IOCTL(dead_cdev_ioctl, ENXIO)
-DEVSW_ERROR_POLL(dead_cdev_poll, ENODEV)
-DEVSW_ERROR_MMAP(dead_cdev_mmap, ENODEV)
+DEVSW_STUB_OPEN(dead_cdev_open, ENXIO)
+DEVSW_STUB_OPEN(dead_cdev_close, ENXIO)
+DEVSW_STUB_RW(dead_cdev_read, ENXIO)
+DEVSW_STUB_RW(dead_cdev_write, ENXIO)
+DEVSW_STUB_IOCTL(dead_cdev_ioctl, ENXIO)
+DEVSW_STUB_POLL(dead_cdev_poll, ENODEV)
+DEVSW_STUB_MMAP(dead_cdev_mmap, ENODEV)
 
 static void
 dead_strategy(struct bio *bp)
@@ -345,8 +346,8 @@ dead_strategy(struct bio *bp)
 	biofinish(bp, NULL, ENXIO);
 }
 
-DEVSW_ERROR_KQFILTER(dead_cdev_kqfilter, ENXIO)
-DEVSW_ERROR_MMAP_SINGLE(dead_cdev_mmap_single, ENODEV)
+DEVSW_STUB_KQFILTER(dead_cdev_kqfilter, ENXIO)
+DEVSW_STUB_MMAP_SINGLE(dead_cdev_mmap_single, ENODEV)
 
 static struct cdevsw dead_cdevsw = {
 	.d_version =	D_VERSION,
@@ -365,14 +366,14 @@ static struct cdevsw dead_cdevsw = {
 
 /* Default methods if driver does not specify method */
 
-DEVSW_ERROR_OPEN(null_open, 0)
-DEVSW_ERROR_OPEN(null_close, 0)
-DEVSW_ERROR_RW(no_read, ENODEV)
-DEVSW_ERROR_RW(no_write, ENODEV)
-DEVSW_ERROR_IOCTL(no_ioctl, ENODEV)
-DEVSW_ERROR_MMAP(no_mmap, ENODEV)
-DEVSW_ERROR_KQFILTER(no_kqfilter, ENODEV)
-DEVSW_ERROR_MMAP_SINGLE(no_mmap_single, ENODEV)
+DEVSW_STUB_OPEN(null_open, 0)
+DEVSW_STUB_OPEN(null_close, 0)
+DEVSW_STUB_RW(no_read, ENODEV)
+DEVSW_STUB_RW(no_write, ENODEV)
+DEVSW_STUB_IOCTL(no_ioctl, ENODEV)
+DEVSW_STUB_MMAP(no_mmap, ENODEV)
+DEVSW_STUB_KQFILTER(no_kqfilter, ENODEV)
+DEVSW_STUB_MMAP_SINGLE(no_mmap_single, ENODEV)
 
 static void
 no_strategy(struct bio *bp)

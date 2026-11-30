@@ -53,13 +53,6 @@
 #include <vm/vm_extern.h>
 
 /*
- * Start a kernel process.  This is called after a fork() call in
- * mi_startup() in the file kern/init_main.c.
- *
- * This function is used to start "internal" daemons and intended
- * to be called from SYSINIT().
- */
-/*
  * The descriptor's func takes no argument: call it through its own type,
  * since a call through a different function type traps on WebAssembly
  * and with CFI.
@@ -72,6 +65,13 @@ kproc_start_func(void *arg)
 	kp->func();
 }
 
+/*
+ * Start a kernel process.  This is called after a fork() call in
+ * mi_startup() in the file kern/init_main.c.
+ *
+ * This function is used to start "internal" daemons and intended
+ * to be called from SYSINIT().
+ */
 void
 kproc_start(const void *udata)
 {
@@ -249,13 +249,7 @@ kproc_suspend_check(struct proc *p)
 	PROC_UNLOCK(p);
 }
 
-/*
- * Start a kernel thread.  
- *
- * This function is used to start "internal" daemons and intended
- * to be called from SYSINIT().
- */
-
+/* As kproc_start_func(), for kernel threads. */
 static void
 kthread_start_func(void *arg)
 {
@@ -263,6 +257,13 @@ kthread_start_func(void *arg)
 
 	kp->func();
 }
+
+/*
+ * Start a kernel thread.  
+ *
+ * This function is used to start "internal" daemons and intended
+ * to be called from SYSINIT().
+ */
 
 void
 kthread_start(const void *udata)
