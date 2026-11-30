@@ -1,0 +1,2 @@
+WASM				opt_global.h	# For cpu WASM to work
+INTRNG				opt_global.h

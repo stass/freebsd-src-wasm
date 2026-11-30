@@ -1,0 +1,32 @@
+#
+# UNKERNEL -- FreeBSD kernel compiled to WebAssembly (wasm64), running
+# FreeBSD/arm64 user space on kwemu.  No loadable modules, no swap, no
+# PCI/ACPI/FDT: devices are host drivers over unkernel's import ABI.
+#
+
+cpu		WASM
+ident		UNKERNEL
+
+makeoptions	DEBUG=-g
+makeoptions	WITH_CTF=0
+makeoptions	MODULES_OVERRIDE=""
+
+options 	SCHED_ULE
+options 	PREEMPTION
+options 	TMPFS
+options 	PSEUDOFS
+options 	PROCFS
+options 	MD_ROOT
+options 	TARFS
+options 	COMPAT_FREEBSD15
+options 	SYSVSHM
+options 	SYSVMSG
+options 	SYSVSEM
+options 	_KPOSIX_PRIORITY_SCHEDULING
+options 	KBD_INSTALL_CDEV
+options 	INVARIANTS
+options 	INVARIANT_SUPPORT
+
+device		md
+device		loop
+device		ether

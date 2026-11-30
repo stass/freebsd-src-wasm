@@ -46,7 +46,7 @@ static __inline void
 kdb_cpu_sync_icache(unsigned char *addr, size_t size)
 {
 
-	cpu_icache_sync_range(addr, size);
+	/* wasm code is not in linear memory. */
 }
 
 static __inline void

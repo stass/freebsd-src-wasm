@@ -1,0 +1,17 @@
+# This file tells config what files go into building a kernel,
+# files marked standard are always included.
+#
+kern/msi_if.m			standard
+kern/pic_if.m			standard
+kern/subr_dummy_vdso_tc.c	standard
+kern/subr_intr.c		standard
+kern/subr_physmem.c		standard
+libkern/bcopy.c			standard
+libkern/ffs.c			standard
+libkern/memcmp.c		standard
+libkern/memset.c		standard
+libkern/strcmp.c		standard
+libkern/strlen.c		standard
+libkern/strncmp.c		standard
+wasm/wasm/locore.c		standard	no-obj
+wasm/wasm/stubs.c		standard

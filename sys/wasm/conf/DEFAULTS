@@ -1,0 +1,9 @@
+#
+# DEFAULTS -- Default kernel configuration file for FreeBSD/wasm (unkernel)
+#
+
+machine		wasm	wasm64
+
+options 	INTRNG
+
+options 	NETLINK			# netlink(4) support

@@ -26,8 +26,8 @@
  * SUCH DAMAGE.
  */
 
-#ifndef _RISCV_KEXEC_H_
-#define	_RISCV_KEXEC_H_
+#ifndef _MACHINE_KEXEC_H_
+#define	_MACHINE_KEXEC_H_
 
 int
 kexec_load_md(struct kexec_image *image)
@@ -36,4 +36,4 @@ kexec_load_md(struct kexec_image *image)
 }
 
 #define	kexec_reboot_md(x) do {} while (0)
-#endif /* _RISCV_KEXEC_H_ */
+#endif /* _MACHINE_KEXEC_H_ */

@@ -1,0 +1,47 @@
+# Makefile.wasm -- with config changes.
+#
+# The kernel is a WebAssembly module (wasm64), lowered to wasm32 with
+# Binaryen for engines without memory64. It runs FreeBSD/arm64 user space
+# on kwemu (unkernel's AArch64 EL0 emulator, libkwemu.a).
+#
+
+# Which version of config(8) is required.
+%VERSREQ=	600012
+
+.if !defined(S)
+S=	../../..
+.endif
+
+.include "$S/conf/kern.pre.mk"
+
+# No linker script: wasm-ld synthesizes __start_set_*/__stop_set_* itself.
+SYSTEM_OBJS:=	${SYSTEM_OBJS:Nforce-dynamic-hack.pico}
+SYSTEM_DEP:=	${SYSTEM_DEP:N${LDSCRIPT}:Nforce-dynamic-hack.pico}
+WASM_LD?=	wasm-ld
+# Linear memory at address 0 is ordinary memory, so a NULL dereference does
+# not fault. Keep the first 64 KiB unused (and zero), so NULL->field reads
+# zero instead of live data and writes there corrupt nothing in use.
+WASM_LDFLAGS?=	-mwasm64 --no-entry --import-memory --gc-sections \
+		--export-dynamic --global-base=65536 -z stack-size=65536
+SYSTEM_LD_BASECMD=	${WASM_LD} ${WASM_LDFLAGS} ${WASM_LDFLAGS_EXTRA}
+SYSTEM_LD=	@${SYSTEM_LD_BASECMD} -o ${.TARGET} ${SYSTEM_OBJS} vers.o
+SYSTEM_LD_TAIL=	@ls -l ${.TARGET}
+
+GENASSYM_COMMON=	-fno-common
+GENASSYM_NM=	sh $S/wasm/wasm/genassym-nm.sh ${NM}
+
+%BEFORE_DEPEND
+
+%OBJS
+
+%FILES.c
+
+%FILES.s
+
+%FILES.m
+
+%CLEAN
+
+%RULES
+
+.include "$S/conf/kern.post.mk"

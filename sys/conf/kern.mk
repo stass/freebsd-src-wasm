@@ -181,6 +181,27 @@ CFLAGS+=	-mno-relax
 .endif
 
 #
+# WebAssembly (unkernel): wasm64, lowered to wasm32 after linking. The
+# features are the ones unkernel's Linux kernel uses and every current
+# engine has.
+#
+.if ${MACHINE_CPUARCH} == "wasm"
+CFLAGS+=	--target=wasm64-unknown-unknown
+# There is no wasm64-unknown-freebsd triple; define what clang would.
+# The major version follows __FreeBSD_version in sys/sys/param.h.
+CFLAGS+=	-D__FreeBSD__=16 -D__FreeBSD_cc_version=1600001
+# clang's wasm intmax_t is long long, FreeBSD's is long, so every %j in
+# the kernel would fail -Wformat's type check, and MI code passes plain
+# 64-bit values to %j. Turn off the type check only (the other LP64
+# targets check the types) and keep the argument-count, specifier and
+# non-literal format checks.
+CWARNFLAGS+=	-Wno-format -Wformat-security -Wformat-extra-args \
+		-Wformat-insufficient-args -Wformat-invalid-specifier
+CFLAGS+=	-mbulk-memory -msign-ext -mnontrapping-fptoint -mmutable-globals
+INLINE_LIMIT?=	8000
+.endif
+
+#
 # For AMD64, we explicitly prohibit the use of FPU, SSE and other SIMD
 # operations inside the kernel itself.  These operations are exclusively
 # reserved for user applications.

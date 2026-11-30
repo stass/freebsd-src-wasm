@@ -1,38 +1,18 @@
 /*-
- * Copyright (c) 2014 Andrew Turner
- * Copyright (c) 2014 The FreeBSD Foundation
- * All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
  *
- * This software was developed by Andrew Turner under
- * sponsorship from the FreeBSD Foundation.
+ * Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
  *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- * 1. Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *
- * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
- * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
- * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
- * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
- * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
- * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
- * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
- * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
- * SUCH DAMAGE.
+ * The trap frame of a user thread is kwemu's register file (struct
+ * kw_regs in unkernel's kw_emu.h), so kw_run() reads and writes it in
+ * place; the assertions below pin its layout. The field names follow
+ * arm64's trapframe where they mean the same thing, to keep arm64's
+ * register code close to its source. Unlike arm64, the FP/SIMD registers
+ * live here (tf_v), not in the pcb, and tf_spsr holds NZCV only: kwemu
+ * requires the other bits to be zero.
  */
 
-#ifdef __arm__
-#include <arm/frame.h>
-#else /* !__arm__ */
-
-#ifndef _MACHINE_FRAME_H_
+#ifndef	_MACHINE_FRAME_H_
 #define	_MACHINE_FRAME_H_
 
 #ifndef LOCORE
@@ -40,25 +20,42 @@
 #include <sys/signal.h>
 #include <sys/ucontext.h>
 
-/*
- * NOTE: keep this structure in sync with struct reg and struct mcontext.
- */
 struct trapframe {
-	uint64_t tf_sp;
-	uint64_t tf_lr;
-	uint64_t tf_elr;
-	uint64_t tf_spsr;
-	uint64_t tf_esr;
-	uint64_t tf_far;
-	uint64_t tf_x[30];
-};
+	uint64_t tf_x[31];	/* x0-x30; x30 is the link register */
+	uint64_t tf_sp;		/* SP_EL0 */
+	uint64_t tf_elr;	/* PC */
+	uint32_t tf_spsr;	/* PSTATE.NZCV in bits 31..28 */
+	uint32_t tf_fpcr;
+	uint32_t tf_fpsr;
+	uint32_t tf_pad;
+	uint64_t tf_tpidr;	/* TPIDR_EL0 */
+	__uint128_t tf_v[32];	/* q0-q31 */
+	/* Kernel-only state after the kwemu register file. */
+	uint64_t tf_esr;	/* kwemu event kind of the last trap */
+	uint64_t tf_far;	/* fault address of the last trap */
+	uint64_t tf_flags;
+#define	TF_USER		0x1	/* a trap from user mode (kw_run) */
+} __aligned(16);
+
+#define	tf_lr	tf_x[30]
+
+/* The kwemu register file comes first, as struct kw_regs lays it out. */
+_Static_assert(__offsetof(struct trapframe, tf_sp) == 248, "kw_regs.sp");
+_Static_assert(__offsetof(struct trapframe, tf_elr) == 256, "kw_regs.pc");
+_Static_assert(__offsetof(struct trapframe, tf_spsr) == 264, "kw_regs.nzcv");
+_Static_assert(__offsetof(struct trapframe, tf_fpcr) == 268, "kw_regs.fpcr");
+_Static_assert(__offsetof(struct trapframe, tf_fpsr) == 272, "kw_regs.fpsr");
+_Static_assert(__offsetof(struct trapframe, tf_tpidr) == 280,
+    "kw_regs.tpidr_el0");
+_Static_assert(__offsetof(struct trapframe, tf_v) == 288, "kw_regs.v");
+_Static_assert(__offsetof(struct trapframe, tf_esr) == 800, "sizeof(kw_regs)");
 
 /*
  * Signal frame, pushed onto the user stack.
  */
 struct sigframe {
-	siginfo_t       sf_si;          /* actual saved siginfo */
-	ucontext_t      sf_uc;          /* actual saved ucontext */
+	siginfo_t	sf_si;		/* actual saved siginfo */
+	ucontext_t	sf_uc;		/* actual saved ucontext */
 };
 
 /*
@@ -68,16 +65,6 @@ struct frame {
 	int dummy;
 };
 
-#ifdef COMPAT_FREEBSD32
-struct sigframe32 {
-	struct __siginfo32		sf_si;
-	ucontext32_t			sf_uc;
-	mcontext32_vfp_t		sf_vfp;
-};
-#endif /* COMPAT_FREEBSD32 */
-
 #endif /* !LOCORE */
 
 #endif /* !_MACHINE_FRAME_H_ */
-
-#endif /* !__arm__ */
