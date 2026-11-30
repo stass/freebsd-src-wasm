@@ -112,7 +112,7 @@ sched_init(void)
 struct cpu_group __read_mostly *cpu_top;		/* CPU topology */
 
 static void
-sched_setup(void)
+sched_setup(void *dummy __unused)
 {
 	cpu_top = smp_topo();
 	active_sched->SCHED_ITF_FIELD_NAME(setup)();
@@ -120,7 +120,7 @@ sched_setup(void)
 SYSINIT(sched_setup, SI_SUB_RUN_QUEUE, SI_ORDER_FIRST, sched_setup, NULL);
 
 static void
-sched_initticks(void)
+sched_initticks(void *dummy __unused)
 {
 	active_sched->SCHED_ITF_FIELD_NAME(initticks)();
 }
@@ -128,7 +128,7 @@ SYSINIT(sched_initticks, SI_SUB_CLOCKS, SI_ORDER_THIRD, sched_initticks,
     NULL);
 
 static void
-sched_sysinit(void)
+sched_sysinit(void *dummy __unused)
 {
 	active_sched->SCHED_ITF_FIELD_NAME(sysinit)();
 }

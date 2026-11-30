@@ -245,7 +245,7 @@ SYSCTL_PROC(_net_route, OID_AUTO, netisr_maxqlen,
     "maximum routing socket dispatch queue length");
 
 static void
-vnet_rts_init(void)
+vnet_rts_init(void *arg __unused)
 {
 	int tmp;
 

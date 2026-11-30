@@ -291,8 +291,6 @@ function handle_method (static, doc)
 
 	firstvar = varnames[1];
 
-	if (default_function == "")
-		default_function = "kobj_error_method";
 
 	# the method description 
 	printh("/** @brief Unique descriptor for the " umname "() method */");
@@ -302,6 +300,21 @@ function handle_method (static, doc)
 	prototype = "typedef " ret " " mname "_t(";
 	printh(format_line(prototype argument_list ");",
 	    line_width, length(prototype)));
+
+	#   A method without a DEFAULT gets an error method of its own type,
+	#   so a call through the method's type always matches the callee's
+	#   (WebAssembly traps on a mismatch, as does CFI). It returns ENXIO,
+	#   as kobj_error_method() does.
+	if (default_function == "") {
+		default_function = mname "_error";
+		prototype = "static " ret "\n" default_function "(";
+		printc(format_line(prototype argument_list ")",
+		    line_width, length(prototype)));
+		printc("{");
+		if (ret != "void")
+			printc("\treturn ((" ret ")(uintptr_t)ENXIO);");
+		printc("}\n");
+	}
 
 	# Print out the method desc
 	printc("struct kobjop_desc " mname "_desc = {");
@@ -435,6 +448,7 @@ for (file_i = 0; file_i < num_files; file_i++) {
 
 	printc(common_head "\n" \
 	    "#include <sys/param.h>\n" \
+	    "#include <sys/errno.h>\n" \
 	    "#include <sys/queue.h>\n" \
 	    "#include <sys/kernel.h>\n" \
 	    "#include <sys/kobj.h>");

@@ -271,27 +271,72 @@ eopnotsupp(void)
 	return (EOPNOTSUPP);
 }
 
-static int
-enxio(void)
-{
-	return (ENXIO);
-}
-
-static int
-enodev(void)
-{
-	return (ENODEV);
-}
-
 /* Define a dead_cdevsw for use when devices leave unexpectedly. */
 
-#define dead_open	(d_open_t *)enxio
-#define dead_close	(d_close_t *)enxio
-#define dead_read	(d_read_t *)enxio
-#define dead_write	(d_write_t *)enxio
-#define dead_ioctl	(d_ioctl_t *)enxio
-#define dead_poll	(d_poll_t *)enodev
-#define dead_mmap	(d_mmap_t *)enodev
+/*
+ * Methods that only return an error, one per method type: a method is
+ * called through its own type, and a call through a different function
+ * type traps on WebAssembly and with CFI.
+ */
+#define	DEVSW_ERROR_OPEN(name, error)					\
+static int								\
+name(struct cdev *dev __unused, int oflags __unused,			\
+    int devtype __unused, struct thread *td __unused)			\
+{									\
+	return (error);							\
+}
+#define	DEVSW_ERROR_RW(name, error)					\
+static int								\
+name(struct cdev *dev __unused, struct uio *uio __unused,		\
+    int ioflag __unused)						\
+{									\
+	return (error);							\
+}
+#define	DEVSW_ERROR_IOCTL(name, error)					\
+static int								\
+name(struct cdev *dev __unused, u_long cmd __unused,			\
+    caddr_t data __unused, int fflag __unused,				\
+    struct thread *td __unused)						\
+{									\
+	return (error);							\
+}
+#define	DEVSW_ERROR_POLL(name, error)					\
+static int								\
+name(struct cdev *dev __unused, int events __unused,			\
+    struct thread *td __unused)						\
+{									\
+	return (error);							\
+}
+#define	DEVSW_ERROR_MMAP(name, error)					\
+static int								\
+name(struct cdev *dev __unused, vm_ooffset_t offset __unused,		\
+    vm_paddr_t *paddr __unused, int nprot __unused,			\
+    vm_memattr_t *memattr __unused)					\
+{									\
+	return (error);							\
+}
+#define	DEVSW_ERROR_KQFILTER(name, error)				\
+static int								\
+name(struct cdev *dev __unused, struct knote *kn __unused)		\
+{									\
+	return (error);							\
+}
+#define	DEVSW_ERROR_MMAP_SINGLE(name, error)				\
+static int								\
+name(struct cdev *cdev __unused, vm_ooffset_t *offset __unused,		\
+    vm_size_t size __unused, struct vm_object **object __unused,	\
+    int nprot __unused)							\
+{									\
+	return (error);							\
+}
+
+DEVSW_ERROR_OPEN(dead_cdev_open, ENXIO)
+DEVSW_ERROR_OPEN(dead_cdev_close, ENXIO)
+DEVSW_ERROR_RW(dead_cdev_read, ENXIO)
+DEVSW_ERROR_RW(dead_cdev_write, ENXIO)
+DEVSW_ERROR_IOCTL(dead_cdev_ioctl, ENXIO)
+DEVSW_ERROR_POLL(dead_cdev_poll, ENODEV)
+DEVSW_ERROR_MMAP(dead_cdev_mmap, ENODEV)
 
 static void
 dead_strategy(struct bio *bp)
@@ -300,34 +345,34 @@ dead_strategy(struct bio *bp)
 	biofinish(bp, NULL, ENXIO);
 }
 
-#define dead_kqfilter	(d_kqfilter_t *)enxio
-#define dead_mmap_single (d_mmap_single_t *)enodev
+DEVSW_ERROR_KQFILTER(dead_cdev_kqfilter, ENXIO)
+DEVSW_ERROR_MMAP_SINGLE(dead_cdev_mmap_single, ENODEV)
 
 static struct cdevsw dead_cdevsw = {
 	.d_version =	D_VERSION,
-	.d_open =	dead_open,
-	.d_close =	dead_close,
-	.d_read =	dead_read,
-	.d_write =	dead_write,
-	.d_ioctl =	dead_ioctl,
-	.d_poll =	dead_poll,
-	.d_mmap =	dead_mmap,
+	.d_open =	dead_cdev_open,
+	.d_close =	dead_cdev_close,
+	.d_read =	dead_cdev_read,
+	.d_write =	dead_cdev_write,
+	.d_ioctl =	dead_cdev_ioctl,
+	.d_poll =	dead_cdev_poll,
+	.d_mmap =	dead_cdev_mmap,
 	.d_strategy =	dead_strategy,
 	.d_name =	"dead",
-	.d_kqfilter =	dead_kqfilter,
-	.d_mmap_single = dead_mmap_single
+	.d_kqfilter =	dead_cdev_kqfilter,
+	.d_mmap_single = dead_cdev_mmap_single
 };
 
 /* Default methods if driver does not specify method */
 
-#define null_open	(d_open_t *)nullop
-#define null_close	(d_close_t *)nullop
-#define no_read		(d_read_t *)enodev
-#define no_write	(d_write_t *)enodev
-#define no_ioctl	(d_ioctl_t *)enodev
-#define no_mmap		(d_mmap_t *)enodev
-#define no_kqfilter	(d_kqfilter_t *)enodev
-#define no_mmap_single	(d_mmap_single_t *)enodev
+DEVSW_ERROR_OPEN(null_open, 0)
+DEVSW_ERROR_OPEN(null_close, 0)
+DEVSW_ERROR_RW(no_read, ENODEV)
+DEVSW_ERROR_RW(no_write, ENODEV)
+DEVSW_ERROR_IOCTL(no_ioctl, ENODEV)
+DEVSW_ERROR_MMAP(no_mmap, ENODEV)
+DEVSW_ERROR_KQFILTER(no_kqfilter, ENODEV)
+DEVSW_ERROR_MMAP_SINGLE(no_mmap_single, ENODEV)
 
 static void
 no_strategy(struct bio *bp)
@@ -648,16 +693,16 @@ prep_cdevsw(struct cdevsw *devsw, int flags)
 		    "WARNING: Device driver \"%s\" has wrong version %s\n",
 		    devsw->d_name == NULL ? "???" : devsw->d_name,
 		    "and is disabled.  Recompile KLD module.");
-		devsw->d_open = dead_open;
-		devsw->d_close = dead_close;
-		devsw->d_read = dead_read;
-		devsw->d_write = dead_write;
-		devsw->d_ioctl = dead_ioctl;
-		devsw->d_poll = dead_poll;
-		devsw->d_mmap = dead_mmap;
-		devsw->d_mmap_single = dead_mmap_single;
+		devsw->d_open = dead_cdev_open;
+		devsw->d_close = dead_cdev_close;
+		devsw->d_read = dead_cdev_read;
+		devsw->d_write = dead_cdev_write;
+		devsw->d_ioctl = dead_cdev_ioctl;
+		devsw->d_poll = dead_cdev_poll;
+		devsw->d_mmap = dead_cdev_mmap;
+		devsw->d_mmap_single = dead_cdev_mmap_single;
 		devsw->d_strategy = dead_strategy;
-		devsw->d_kqfilter = dead_kqfilter;
+		devsw->d_kqfilter = dead_cdev_kqfilter;
 	}
 
 	if ((devsw->d_flags & D_NEEDGIANT) != 0) {

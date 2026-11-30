@@ -59,13 +59,26 @@
  * This function is used to start "internal" daemons and intended
  * to be called from SYSINIT().
  */
+/*
+ * The descriptor's func takes no argument: call it through its own type,
+ * since a call through a different function type traps on WebAssembly
+ * and with CFI.
+ */
+static void
+kproc_start_func(void *arg)
+{
+	const struct kproc_desc	*kp = arg;
+
+	kp->func();
+}
+
 void
 kproc_start(const void *udata)
 {
 	const struct kproc_desc	*kp = udata;
 	int error;
 
-	error = kproc_create((void (*)(void *))kp->func, NULL,
+	error = kproc_create(kproc_start_func, __DECONST(void *, kp),
 	    kp->global_procpp, 0, 0, "%s", kp->arg0);
 	if (error)
 		panic("kproc_start: %s: error %d", kp->arg0, error);
@@ -243,13 +256,21 @@ kproc_suspend_check(struct proc *p)
  * to be called from SYSINIT().
  */
 
+static void
+kthread_start_func(void *arg)
+{
+	const struct kthread_desc *kp = arg;
+
+	kp->func();
+}
+
 void
 kthread_start(const void *udata)
 {
 	const struct kthread_desc *kp = udata;
 	int error;
 
-	error = kthread_add((void (*)(void *))kp->func, NULL,
+	error = kthread_add(kthread_start_func, __DECONST(void *, kp),
 	    NULL, kp->global_threadpp, 0, 0, "%s", kp->arg0);
 	if (error)
 		panic("kthread_start: %s: error %d", kp->arg0, error);
