@@ -72,6 +72,7 @@
 #include <ufs/ffs/ffs_extern.h>
 
 #include <vm/vm.h>
+#include <vm/vm_param.h>
 #include <vm/uma.h>
 #include <vm/vm_page.h>
 
@@ -937,6 +938,19 @@ ffs_mountfs(struct vnode *odevvp, struct mount *mp, struct thread *td)
 		    ffs_use_bread);
 	if (error != 0)
 		goto out;
+#ifdef VM_KVA_FLAT
+	/*
+	 * Without an MMU a buffer of several pages can be mapped only if its
+	 * pages are physically contiguous, which they need not be: allow
+	 * blocks of one page at most.
+	 */
+	if (fs->fs_bsize > PAGE_SIZE) {
+		vfs_mount_error(mp, "%d-byte blocks: at most %d supported",
+		    fs->fs_bsize, PAGE_SIZE);
+		error = EINVAL;
+		goto out;
+	}
+#endif
 	/*
 	 * Per NetBSD's wapbl(4), systems without WAPBL support should mount it
 	 * read-only; see validate_sblock() for details.
