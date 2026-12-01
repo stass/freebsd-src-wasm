@@ -8,8 +8,9 @@
  *
  * Host interrupts are bits in wasm_host_irqs, an exported variable the host
  * sets (unkernel's js/core/kernel.ts). The kernel polls it: in the idle
- * loop, between slices of user code, and at the other poll points. The bit
- * numbers are unkernel's.
+ * loop, between slices of user code, at spin waits and at the
+ * CPU_POLL_HINT points (machine/cpufunc.h). The bit numbers are
+ * unkernel's.
  */
 
 #ifndef _MACHINE_WASM_H_
@@ -54,9 +55,11 @@ int	wasm_initrd_read(void *buf, uint64_t size);
 void	wasm_halt(int code) __dead2;
 void	wasm_panic(const char *msg) __dead2;
 
-/* machdep.c: host interrupt handlers; take pending host interrupts. */
+/*
+ * machdep.c: host interrupt handlers. wasm_poll_irqs(), which takes the
+ * pending host interrupts, is declared in machine/cpufunc.h.
+ */
 int	wasm_intr_establish(int irq, void (*fn)(void *), void *arg);
-void	wasm_poll_irqs(void);
 /* clock.c: run the event timer if its deadline has passed. */
 void	wasm_clock_poll(void);
 /* clock.c: nanoseconds until the event timer's deadline, -1 if none. */

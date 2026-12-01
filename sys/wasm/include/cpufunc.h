@@ -45,5 +45,29 @@ intr_enable(void)
 	wasm_intr_enabled = 1;
 }
 
+/*
+ * Nothing interrupts a running kernel thread: the clock and the host's
+ * interrupts are taken at poll points. A kernel loop that never sleeps
+ * would never reach one, so time (ticks) would stand still and nothing
+ * else would run. CPU_POLL_HINT() marks frequent MI points where an
+ * interrupt may arrive (a sleep mutex release, the end of the outermost
+ * critical section), and every WASM_POLL_HINT_PERIOD-th of those with
+ * interrupts enabled polls. Only those count: a loop whose every 64th
+ * hint fell where interrupts are off (a spin lock's release) would
+ * otherwise never poll.
+ */
+#define	WASM_POLL_HINT_PERIOD	64
+extern u_int wasm_poll_hint_count;
+void	wasm_poll_irqs(void);
+
+static __inline void
+wasm_poll_hint(void)
+{
+	if (wasm_intr_enabled && __predict_false((++wasm_poll_hint_count &
+	    (WASM_POLL_HINT_PERIOD - 1)) == 0))
+		wasm_poll_irqs();
+}
+#define	CPU_POLL_HINT()	wasm_poll_hint()
+
 #endif	/* _KERNEL */
 #endif	/* _MACHINE_CPUFUNC_H_ */

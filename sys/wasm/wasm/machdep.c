@@ -68,6 +68,7 @@ int wasm_intr_enabled;
 
 /* Pending host interrupts: the host sets bits (machine/wasm.h). */
 volatile uint32_t wasm_host_irqs;
+u_int wasm_poll_hint_count;
 
 /* The handler of each host interrupt bit (wasm_intr_establish()). */
 static struct {
@@ -149,9 +150,11 @@ wasm_intr_establish(int irq, void (*fn)(void *), void *arg)
 
 /*
  * Take the pending host interrupts and expired timers. Runs at the poll
- * points (the idle loop, between slices of user code, spin waits) with
- * interrupts enabled, as an interrupt would arrive: in a critical section,
- * with a trap frame that says whether the CPU was in user mode.
+ * points (the idle loop, between slices of user code, spin waits, and
+ * the CPU_POLL_HINT points: mutex releases and critical section ends) as
+ * an interrupt would arrive: in a critical section, with a trap frame
+ * that says whether the CPU was in user mode. With interrupts disabled it
+ * does nothing.
  */
 void
 wasm_poll_irqs(void)
