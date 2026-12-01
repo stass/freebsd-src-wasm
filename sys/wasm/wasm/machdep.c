@@ -20,6 +20,7 @@
 #include <sys/buf.h>
 #include <sys/bus.h>
 #include <sys/cons.h>
+#include <sys/eventhandler.h>
 #include <sys/kdb.h>
 #include <sys/kernel.h>
 #include <sys/ktr.h>
@@ -88,6 +89,18 @@ struct kva_md_info kmi;
 void wasm_thread_start(struct thread *, struct thread *);
 struct thread *wasm_arch_switch(struct thread *, struct thread *, int, int);
 
+/*
+ * Power off (shutdown -p, halt -p) ends the kernel: the host's halt code 0
+ * (unkernel js/core/wasi.ts). It runs before shutdown_halt, which would
+ * wait for a key.
+ */
+static void
+wasm_poweroff(void *arg __unused, int howto)
+{
+	if ((howto & RB_POWEROFF) != 0)
+		wasm_halt(0);
+}
+
 static void
 cpu_startup(void *dummy __unused)
 {
@@ -102,6 +115,8 @@ cpu_startup(void *dummy __unused)
 
 	bufinit();
 	vm_pager_bufferinit();
+	EVENTHANDLER_REGISTER(shutdown_final, wasm_poweroff, NULL,
+	    SHUTDOWN_PRI_LAST);
 }
 SYSINIT(cpu, SI_SUB_CPU, SI_ORDER_FIRST, cpu_startup, NULL);
 

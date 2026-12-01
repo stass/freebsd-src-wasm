@@ -23,6 +23,12 @@ options 	MD_ROOT_MEM		# the host's initrd is md0 (machdep.c)
 options 	MD_ROOT_FSTYPE=\"tarfs\"
 options 	MD_ROOT_READONLY
 options 	TARFS
+options 	FFS			# distro images and data disks
+options 	NULLFS
+options 	UNIONFS
+options 	GEOM_UZIP		# compressed images (mkuzip)
+options 	ZSTDIO			# zstd for GEOM_UZIP
+device		xz			# lzma for GEOM_UZIP
 options 	COMPAT_FREEBSD15
 options 	SYSVSHM
 options 	SYSVMSG
@@ -32,5 +38,8 @@ options 	KBD_INSTALL_CDEV
 
 device		kwblk		# host block devices
 device		md
+options 	INET
+options 	INET6
+options 	CC_CUBIC		# TCP congestion control (as arm64)
 device		loop
 device		ether
