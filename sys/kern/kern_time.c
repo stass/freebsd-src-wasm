@@ -43,6 +43,7 @@
 #include <sys/resourcevar.h>
 #include <sys/signalvar.h>
 #include <sys/kernel.h>
+#include <sys/kpark.h>
 #include <sys/sleepqueue.h>
 #include <sys/syscallsubr.h>
 #include <sys/sysctl.h>
@@ -596,6 +597,8 @@ kern_clock_nanosleep(struct thread *td, clockid_t clock_id, int flags,
 				sbt += tc_tick_sbt;
 		}
 		sbt += tmp;
+		if ((flags & TIMER_ABSTIME) == 0)
+			KPARK_DEADLINE(td, &sbt);
 		error = tsleep_sbt(&nanowait[curcpu], PWAIT | PCATCH, "nanslp",
 		    sbt, prec, C_ABSOLUTE);
 	} while (error == 0 && is_abs_real && td->td_rtcgen == 0);
@@ -607,7 +610,7 @@ kern_clock_nanosleep(struct thread *td, clockid_t clock_id, int flags,
 			sbtt += tc_tick_sbt;
 		if (sbtt >= sbt)
 			return (0);
-		if (error == ERESTART)
+		if (error == ERESTART && !KPARK_RESTART(td))
 			error = EINTR;
 		if ((flags & TIMER_ABSTIME) == 0 && rmt != NULL) {
 			ts = sbttots(sbt - sbtt);
@@ -665,9 +668,16 @@ user_clock_nanosleep(struct thread *td, clockid_t clock_id, int flags,
 	if (error)
 		return (error);
 	error = kern_clock_nanosleep(td, clock_id, flags, &rqt, &rmt);
-	if (error == EINTR && ua_rmtp != NULL && (flags & TIMER_ABSTIME) == 0) {
+	/*
+	 * A park cycle's restart (<sys/kpark.h>) may still end in EINTR
+	 * when a signal handler runs first; the restarted call itself takes
+	 * its deadline back, not the time remaining, and goes on whether
+	 * the copy fails or not.
+	 */
+	if ((error == EINTR || error == ERESTART) && ua_rmtp != NULL &&
+	    (flags & TIMER_ABSTIME) == 0) {
 		error2 = copyout(&rmt, ua_rmtp, sizeof(rmt));
-		if (error2 != 0)
+		if (error2 != 0 && error != ERESTART)
 			error = error2;
 	}
 	return (error);

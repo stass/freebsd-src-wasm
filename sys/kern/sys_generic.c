@@ -56,6 +56,7 @@
 #include <sys/uio.h>
 #include <sys/eventfd.h>
 #include <sys/kernel.h>
+#include <sys/kpark.h>
 #include <sys/ktr.h>
 #include <sys/limits.h>
 #include <sys/malloc.h>
@@ -1193,8 +1194,7 @@ kern_pselect(struct thread *td, int nd, fd_set *in, fd_set *ou, fd_set *ex,
 		if (error == EINTR) {
 			ast_sched(td, TDA_SIGSUSPEND);
 		} else {
-			/* *select(2) should never restart. */
-			MPASS(error != ERESTART);
+			/* Only a park cycle restarts it (<sys/kpark.h>). */
 			ast_sched(td, TDA_PSELECT);
 		}
 	}
@@ -1412,6 +1412,7 @@ kern_select(struct thread *td, int nd, fd_set *fd_in, fd_set *fd_ou,
 			asbt = -1;
 	} else
 		asbt = -1;
+	KPARK_DEADLINE(td, &asbt);
 	seltdinit(td);
 	/* Iterate until the timeout expires or descriptors become ready. */
 	for (;;) {
@@ -1429,7 +1430,7 @@ kern_select(struct thread *td, int nd, fd_set *fd_in, fd_set *fd_ou,
 
 done:
 	/* select is not restarted after signals... */
-	if (error == ERESTART)
+	if (error == ERESTART && !KPARK_RESTART(td))
 		error = EINTR;
 	if (error == EWOULDBLOCK)
 		error = 0;
@@ -1675,6 +1676,7 @@ kern_poll_kfds(struct thread *td, struct pollfd *kfds, u_int nfds,
 		}
 	} else
 		sbt = -1;
+	KPARK_DEADLINE(td, &sbt);
 
 	if (uset != NULL) {
 		error = kern_sigprocmask(td, SIG_SETMASK, uset,
@@ -1700,7 +1702,7 @@ kern_poll_kfds(struct thread *td, struct pollfd *kfds, u_int nfds,
 	seltdclear(td);
 
 	/* poll is not restarted after signals... */
-	if (error == ERESTART)
+	if (error == ERESTART && !KPARK_RESTART(td))
 		error = EINTR;
 	if (error == EWOULDBLOCK)
 		error = 0;

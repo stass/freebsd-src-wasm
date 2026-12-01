@@ -39,6 +39,7 @@
 #include <sys/systm.h>
 #include <sys/capsicum.h>
 #include <sys/kernel.h>
+#include <sys/kpark.h>
 #include <sys/limits.h>
 #include <sys/lock.h>
 #include <sys/mutex.h>
@@ -1488,6 +1489,9 @@ kqueue_kevent(struct kqueue *kq, struct thread *td, int nchanges, int nevents,
 	if (nchanges < 0)
 		return (EINVAL);
 
+	/* A call restarted after a park cycle has applied its changes. */
+	if (KPARK_RESTARTED(td))
+		nchanges = 0;
 	nerrors = 0;
 	while (nchanges > 0) {
 		n = nchanges > KQ_NEVENTS ? KQ_NEVENTS : nchanges;
@@ -2140,6 +2144,7 @@ kqueue_scan(struct kqueue *kq, int maxevents, struct kevent_copyops *k_ops,
 			asbt = -1;
 	} else
 		asbt = 0;
+	KPARK_DEADLINE(td, &asbt);
 	memset(&marker, 0, sizeof(marker));
 	marker.kn_status = KN_MARKER;
 	marker.kn_kq = kq;
@@ -2158,7 +2163,7 @@ retry:
 		if (error == 0)
 			goto retry;
 		/* don't restart after signals... */
-		if (error == ERESTART)
+		if (error == ERESTART && !KPARK_RESTART(td))
 			error = EINTR;
 		else if (error == EWOULDBLOCK)
 			error = 0;

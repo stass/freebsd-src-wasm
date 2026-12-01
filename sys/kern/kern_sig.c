@@ -53,6 +53,7 @@
 #include <sys/imgact.h>
 #include <sys/jail.h>
 #include <sys/kernel.h>
+#include <sys/kpark.h>
 #include <sys/ktr.h>
 #include <sys/ktrace.h>
 #include <sys/limits.h>
@@ -1260,6 +1261,13 @@ user_sigwait(struct thread *td, const sigset_t *uset, int *usig)
 	}
 
 	error = kern_sigtimedwait(td, set, &ksi, NULL);
+	/*
+	 * A park cycle's restart (<sys/kpark.h>) cannot pass: the error
+	 * goes in the return value.  Without a timeout, EINTR, which the
+	 * callers retry, is as good.
+	 */
+	if (error == ERESTART)
+		error = EINTR;
 	if (error) {
 		/*
 		 * sigwait() function shall not return EINTR, but
@@ -1402,6 +1410,7 @@ kern_sigtimedwait(struct thread *td, sigset_t waitset, ksiginfo_t *ksi,
 				sbt += tsbt;
 			} else
 				precision = sbt = 0;
+			KPARK_DEADLINE(td, &sbt);
 		}
 	} else
 		precision = sbt = 0;
@@ -1452,7 +1461,7 @@ kern_sigtimedwait(struct thread *td, sigset_t waitset, ksiginfo_t *ksi,
 		    "sigwait", sbt, precision, C_ABSOLUTE);
 
 		/* The syscalls can not be restarted. */
-		if (error == ERESTART)
+		if (error == ERESTART && !KPARK_RESTART(td))
 			error = EINTR;
 
 		/*
@@ -1659,7 +1668,7 @@ int
 kern_sigsuspend(struct thread *td, sigset_t mask)
 {
 	struct proc *p = td->td_proc;
-	int has_sig, sig;
+	int error, has_sig, sig;
 
 	/* Ensure the sigfastblock value is up to date. */
 	sigfastblock_fetch(td);
@@ -1685,8 +1694,8 @@ kern_sigsuspend(struct thread *td, sigset_t mask)
 	 */
 	(p->p_sysent->sv_set_syscall_retval)(td, EINTR);
 	for (has_sig = 0; !has_sig;) {
-		while (msleep(&p->p_sigacts, &p->p_mtx, PPAUSE | PCATCH,
-		    "sigsusp", 0) == 0)
+		while ((error = msleep(&p->p_sigacts, &p->p_mtx,
+		    PPAUSE | PCATCH, "sigsusp", 0)) == 0)
 			/* void */;
 		thread_suspend_check(0);
 		mtx_lock(&p->p_sigacts->ps_mtx);
@@ -1703,6 +1712,16 @@ kern_sigsuspend(struct thread *td, sigset_t mask)
 		 */
 		if ((p->p_ptevents & PTRACE_SYSCALL) != 0)
 			has_sig += 1;
+
+		/*
+		 * A park cycle cut the sleep: restart, so that the thread
+		 * parks.  The old mask comes back on the way out as it does
+		 * after a signal.
+		 */
+		if (!has_sig && error == ERESTART && KPARK_RESTART(td)) {
+			PROC_UNLOCK(p);
+			return (ERESTART);
+		}
 	}
 	PROC_UNLOCK(p);
 	td->td_errno = EINTR;
