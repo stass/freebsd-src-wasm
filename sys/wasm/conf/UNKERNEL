@@ -43,3 +43,5 @@ options 	INET6
 options 	CC_CUBIC		# TCP congestion control (as arm64)
 device		loop
 device		ether
+device		bpf			# dhclient
+device		kwnet			# host network

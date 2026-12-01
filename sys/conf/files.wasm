@@ -14,6 +14,7 @@ libkern/strcmp.c		standard
 libkern/strlen.c		standard
 libkern/strncmp.c		standard
 wasm/dev/kwblk/kwblk.c		optional kwblk
+wasm/dev/kwnet/kwnet.c		optional kwnet
 wasm/wasm/autoconf.c		standard
 wasm/wasm/build_id.S		standard
 wasm/wasm/clock.c		standard
