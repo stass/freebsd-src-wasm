@@ -235,10 +235,18 @@ again:
 		panic("startup: table size inconsistency");
 
 	/*
-	 * Allocate the clean map to hold all of I/O virtual memory.
+	 * Allocate the clean map to hold all of I/O virtual memory.  Without
+	 * an MMU (VM_KVA_FLAT) GEOM maps an unmapped bio at its direct map
+	 * address and never allocates transient KVA, so none is reserved.
 	 */
-	size = (long)nbuf * BKVASIZE + (long)bio_transient_maxcnt * maxphys;
+	size = (long)nbuf * BKVASIZE;
+#ifndef VM_KVA_FLAT
+	size += (long)bio_transient_maxcnt * maxphys;
+#endif
 	kmi->clean_sva = (vm_offset_t)kva_alloc(size);
+	if (kmi->clean_sva == 0)
+		panic("vm_ksubmap_init: no room for %ld bytes of I/O KVA",
+		    (long)size);
 	kmi->clean_eva = kmi->clean_sva + size;
 
 	/*
@@ -256,11 +264,13 @@ again:
 	/*
 	 * And optionally transient bio space.
 	 */
+#ifndef VM_KVA_FLAT
 	if (bio_transient_maxcnt != 0) {
 		size = (long)bio_transient_maxcnt * maxphys;
 		vmem_init(transient_arena, "transient arena",
 		    kmi->buffer_eva, size, PAGE_SIZE, 0, M_WAITOK);
 	}
+#endif
 
 	/*
 	 * Allocate the pageable submaps.  We may cache an exec map entry per
