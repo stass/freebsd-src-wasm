@@ -129,8 +129,8 @@ static int	sysctl_ip_random_id(SYSCTL_HANDLER_ARGS);
 static int	sysctl_ip_id_change(SYSCTL_HANDLER_ARGS);
 static void	ip_initid(int);
 static uint16_t ip_randomid(void);
-static void	ipid_sysinit(void);
-static void	ipid_sysuninit(void);
+static void	ipid_sysinit(void *);
+static void	ipid_sysuninit(void *);
 
 SYSCTL_DECL(_net_inet_ip);
 SYSCTL_PROC(_net_inet_ip, OID_AUTO, random_id,
@@ -271,7 +271,7 @@ ip_fillid(struct ip *ip, bool do_randomid)
 }
 
 static void
-ipid_sysinit(void)
+ipid_sysinit(void *arg __unused)
 {
 	int i;
 
@@ -284,7 +284,7 @@ ipid_sysinit(void)
 VNET_SYSINIT(ip_id, SI_SUB_PROTO_DOMAIN, SI_ORDER_ANY, ipid_sysinit, NULL);
 
 static void
-ipid_sysuninit(void)
+ipid_sysuninit(void *arg __unused)
 {
 
 	if (V_id_array != NULL) {

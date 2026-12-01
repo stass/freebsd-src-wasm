@@ -1144,7 +1144,7 @@ sysctl_icmplim_and_jitter(SYSCTL_HANDLER_ARGS)
 }
 
 static void
-icmp_bandlimit_init(void)
+icmp_bandlimit_init(void *arg __unused)
 {
 
 	for (int i = 0; i < BANDLIM_MAX; i++) {
@@ -1157,7 +1157,7 @@ VNET_SYSINIT(icmp_bandlimit, SI_SUB_PROTO_DOMAIN, SI_ORDER_ANY,
 
 #ifdef VIMAGE
 static void
-icmp_bandlimit_uninit(void)
+icmp_bandlimit_uninit(void *arg __unused)
 {
 
 	for (int i = 0; i < BANDLIM_MAX; i++)

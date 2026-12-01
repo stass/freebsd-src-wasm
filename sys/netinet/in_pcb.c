@@ -235,7 +235,7 @@ SYSCTL_COUNTER_U64(_net_inet_ip_rl, OID_AUTO, chgrl, CTLFLAG_RD,
 
 VNET_DEFINE(uint32_t, in_pcbhashseed);
 static void
-in_pcbhashseed_init(void)
+in_pcbhashseed_init(void *arg __unused)
 {
 
 	V_in_pcbhashseed = arc4random();

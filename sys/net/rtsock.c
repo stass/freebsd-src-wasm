@@ -264,7 +264,7 @@ VNET_SYSINIT(vnet_rtsock, SI_SUB_PROTO_DOMAIN, SI_ORDER_THIRD,
 
 #ifdef VIMAGE
 static void
-vnet_rts_uninit(void)
+vnet_rts_uninit(void *arg __unused)
 {
 
 	netisr_unregister_vnet(&rtsock_nh);

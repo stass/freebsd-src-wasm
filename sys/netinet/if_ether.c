@@ -1492,7 +1492,7 @@ arp_iflladdr(void *arg __unused, struct ifnet *ifp)
 }
 
 static void
-vnet_arp_init(void)
+vnet_arp_init(void *arg __unused)
 {
 
 	if (IS_DEFAULT_VNET(curvnet)) {

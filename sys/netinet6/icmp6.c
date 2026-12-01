@@ -2755,7 +2755,7 @@ VNET_DEFINE_STATIC(struct counter_rate *, icmp6_rates[RATELIM_MAX]);
 #define	V_icmp6_rates	VNET(icmp6_rates)
 
 static void
-icmp6_ratelimit_init(void)
+icmp6_ratelimit_init(void *arg __unused)
 {
 
 	for (int i = 0; i < RATELIM_MAX; i++) {
@@ -2768,7 +2768,7 @@ VNET_SYSINIT(icmp6_ratelimit, SI_SUB_PROTO_DOMAIN, SI_ORDER_ANY,
 
 #ifdef VIMAGE
 static void
-icmp6_ratelimit_uninit(void)
+icmp6_ratelimit_uninit(void *arg __unused)
 {
 
 	for (int i = 0; i < RATELIM_MAX; i++)
