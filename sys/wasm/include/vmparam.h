@@ -113,12 +113,15 @@
  * offset in the wasm linear memory):
  *
  * 0x0000000000000000 - dmap_max_addr         direct map of all memory
- * 0x0000010000000000 - 0x000001ffffffffff    1TB kernel map (never backed)
+ * 0x00000100c0000000 - 0x00000100ffffffff    1GB kernel map (never backed)
  *
  * The kernel map is bookkeeping only: kva_alloc() and kernel_map hand out
  * addresses there, above the largest possible memory, and no access to
- * them succeeds.  The boot code checks that memory ends below
- * VM_MIN_KERNEL_ADDRESS.
+ * them succeeds.  The kernel also runs lowered to 32-bit memory (Binaryen's
+ * --memory64-lowering), which drops the high 32 bits of every address
+ * without a check: the low 32 bits of the kernel map lie above
+ * WASM_MEMORY_MAX, so its addresses are out of bounds either way.  The boot
+ * code checks that memory ends at or below WASM_MEMORY_MAX.
  *
  * User address spaces use RISC-V Sv48 page tables, walked by kwemu:
  *
@@ -136,8 +139,11 @@
 #define	VM_MIN_ADDRESS		(0x0000000000000000UL)
 #define	VM_MAX_ADDRESS		(0xffffffffffffffffUL)
 
-#define	VM_MIN_KERNEL_ADDRESS	(0x0000010000000000UL)
-#define	VM_MAX_KERNEL_ADDRESS	(0x0000020000000000UL)
+#define	VM_MIN_KERNEL_ADDRESS	(0x00000100c0000000UL)
+#define	VM_MAX_KERNEL_ADDRESS	(0x0000010100000000UL)
+
+/* The largest linear memory: below the kernel map's low 32 bits. */
+#define	WASM_MEMORY_MAX		(VM_MIN_KERNEL_ADDRESS & 0xffffffffUL)
 
 #define	DMAP_MIN_ADDRESS	(0x0000000000000000UL)
 #define	DMAP_MAX_ADDRESS	(VM_MIN_KERNEL_ADDRESS)
@@ -187,12 +193,11 @@
 #endif
 
 /*
- * Optional ceiling (in bytes) on the size of the kmem arena: 60% of the
- * kernel map.
+ * Optional ceiling (in bytes) on the size of the kmem arena.  Kernel memory
+ * comes from the direct map (VM_KVA_FLAT), so the ceiling is memory's.
  */
 #ifndef VM_KMEM_SIZE_MAX
-#define	VM_KMEM_SIZE_MAX	((VM_MAX_KERNEL_ADDRESS - \
-    VM_MIN_KERNEL_ADDRESS + 1) * 3 / 5)
+#define	VM_KMEM_SIZE_MAX	WASM_MEMORY_MAX
 #endif
 
 /*

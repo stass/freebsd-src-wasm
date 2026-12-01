@@ -482,10 +482,9 @@ pmap_bootstrap(void)
 	 */
 	dmap_phys_max = (vm_paddr_t)__builtin_wasm_memory_size(0) * 65536;
 	dmap_max_addr = DMAP_MIN_ADDRESS + dmap_phys_max;
-	if (dmap_max_addr > VM_MIN_KERNEL_ADDRESS)
-		panic("pmap_bootstrap: memory ends at %#lx, above the kernel "
-		    "virtual range at %#lx", dmap_max_addr,
-		    VM_MIN_KERNEL_ADDRESS);
+	if (dmap_phys_max > WASM_MEMORY_MAX)
+		panic("pmap_bootstrap: memory ends at %#lx, above %#lx",
+		    dmap_max_addr, WASM_MEMORY_MAX);
 
 	/* Allocate the dynamic per-cpu area. */
 	pa = pmap_bootstrap_alloc(DPCPU_SIZE);

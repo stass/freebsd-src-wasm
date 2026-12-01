@@ -418,6 +418,14 @@ init_initrd(vm_paddr_t memsize)
 #endif
 }
 
+/*
+ * A kernel map address must stay out of bounds when the 32-bit kernel
+ * drops its high 32 bits: the map lies in one 4 GiB-aligned window, above
+ * the largest memory in its low 32 bits.
+ */
+CTASSERT((VM_MIN_KERNEL_ADDRESS >> 32) == ((VM_MAX_KERNEL_ADDRESS - 1) >> 32));
+CTASSERT(WASM_MEMORY_MAX <= (VM_MIN_KERNEL_ADDRESS & 0xffffffffUL));
+
 static void
 init_physmem(void)
 {
@@ -425,9 +433,10 @@ init_physmem(void)
 
 	memsize = (vm_paddr_t)__builtin_wasm_memory_size(0) * 65536;
 	kernend = round_page((vm_paddr_t)(uintptr_t)__heap_base);
-	if (memsize >= VM_MIN_KERNEL_ADDRESS)
-		panic("initwasm: %ju bytes of memory reach the kernel's "
-		    "unbacked address range", (uintmax_t)memsize);
+	if (memsize > WASM_MEMORY_MAX)
+		panic("initwasm: %ju bytes of memory, more than the %ju the "
+		    "kernel map leaves", (uintmax_t)memsize,
+		    (uintmax_t)WASM_MEMORY_MAX);
 
 	physmem_hardware_region(0, memsize);
 	/* The unused first 64 KiB and the kernel image. */
