@@ -271,6 +271,7 @@ struct accept_filter_arg {
 #define	AF_INET6_SDP	42		/* OFED Socket Direct Protocol ipv6 */
 #define	AF_HYPERV	43		/* HyperV sockets */
 #define	AF_DIVERT	44		/* divert(4) */
+#define	AF_VSOCK	45		/* VM sockets (sys/vm_sockets.h) */
 #define	AF_IPFWLOG	46
 
 #define	AF_MAX		47
@@ -401,6 +402,7 @@ struct sockproto {
 #define	PF_INET6_SDP	AF_INET6_SDP
 #define	PF_HYPERV	AF_HYPERV
 #define	PF_DIVERT	AF_DIVERT
+#define	PF_VSOCK	AF_VSOCK
 #define	PF_IPFWLOG	AF_IPFWLOG
 
 #define	PF_MAX		AF_MAX
