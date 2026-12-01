@@ -31,6 +31,7 @@ wasm/wasm/nexus.c		standard
 wasm/wasm/pmap.c		standard
 wasm/wasm/ptrace_machdep.c	standard
 wasm/wasm/sigtramp.c		standard
+wasm/wasm/snapshot.c		standard
 wasm/wasm/stubs.c		standard
 wasm/wasm/swtch.S		standard
 wasm/wasm/sys_machdep.c		standard

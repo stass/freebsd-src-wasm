@@ -24,10 +24,14 @@ WASM_LD?=	wasm-ld
 # starts at 64 KiB and the boot stack follows it (--no-stack-first; wasm-ld
 # puts the stack first by default).
 # The exports are unkernel's host contract (js/core/kernel.ts): the entry
-# points, the word of pending host interrupts and the end of the image.
+# points (boot, a new thread, a restored machine), the word of pending host
+# interrupts and the end of the image. The build_id custom section
+# (--build-id) is the host's fingerprint of the build, which a snapshot
+# must match to be restored (wasm/wasm/snapshot.c).
 WASM_LDFLAGS?=	-mwasm64 --no-entry --import-memory --gc-sections \
 		--global-base=65536 --no-stack-first -z stack-size=65536 \
-		--export=_start --export=ret_from_fork \
+		--build-id=sha1 \
+		--export=_start --export=ret_from_fork --export=kw_resume \
 		--export=wasm_host_irqs --export=__heap_base \
 		--export-table
 SYSTEM_LD_BASECMD=	${WASM_LD} ${WASM_LDFLAGS} ${WASM_LDFLAGS_EXTRA}
