@@ -198,6 +198,10 @@ critical_exit(void)
 	atomic_interrupt_fence();
 	td->td_critnest--;
 	atomic_interrupt_fence();
+#ifdef CPU_POLL_HINT
+	if (td->td_critnest == 0)
+		CPU_POLL_HINT();
+#endif
 	if (__predict_false(td->td_owepreempt))
 		critical_exit_preempt();
 

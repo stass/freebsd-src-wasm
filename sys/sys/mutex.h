@@ -302,6 +302,17 @@ void	_thread_lock(struct thread *);
 })
 #endif /* SMP */
 
+/*
+ * A machine without interrupts that can stop a running thread polls for
+ * them at frequent points (CPU_POLL_HINT, machine/cpufunc.h): releasing a
+ * sleep mutex is one.
+ */
+#ifdef CPU_POLL_HINT
+#define	__MTX_POLL_HINT()	CPU_POLL_HINT()
+#else
+#define	__MTX_POLL_HINT()	(void)0
+#endif
+
 /* Unlock a normal mutex. */
 #define __mtx_unlock(mp, tid, opts, file, line) __extension__ ({	\
 	uintptr_t _v = (uintptr_t)(tid);				\
@@ -309,6 +320,7 @@ void	_thread_lock(struct thread *);
 	if (__predict_false(LOCKSTAT_PROFILE_ENABLED(adaptive__release) ||\
 	    !_mtx_release_lock_fetch((mp), &_v)))			\
 		_mtx_unlock_sleep((mp), _v, (opts), (file), (line));	\
+	__MTX_POLL_HINT();						\
 	(void)0; /* ensure void type for expression */			\
 })
 
