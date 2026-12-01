@@ -45,3 +45,4 @@ device		loop
 device		ether
 device		bpf			# dhclient
 device		kwnet			# host network
+device		kwvsock			# AF_VSOCK to the host
