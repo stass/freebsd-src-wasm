@@ -29,4 +29,8 @@ struct thread;
 void	wasm_kwemu_init(void);
 void	wasm_user_mode(struct thread *td) __dead2;
 
+/* park.c: park-and-resume cycles. */
+extern u_int wasm_park_users;
+void	wasm_park_user(struct thread *td);
+
 #endif /* !_MACHINE_MD_VAR_H_ */

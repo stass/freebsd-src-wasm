@@ -227,6 +227,9 @@ wasm_user_mode(struct thread *td)
 	tf->tf_flags = TF_USER;
 
 	for (;;) {
+		/* A park-and-resume cycle parks the thread here (park.c). */
+		if (__predict_false(atomic_load_int(&wasm_park_users) != 0))
+			wasm_park_user(td);
 		/* Leave the kernel: deliver pending ASTs (signals, preemption). */
 		while (td->td_ast != 0)
 			ast(tf);

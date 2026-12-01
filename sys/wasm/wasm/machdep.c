@@ -335,8 +335,9 @@ cpu_throw(struct thread *old, struct thread *new)
 }
 
 /*
- * The first code of a new thread, on its own wasm stack (ret_from_fork in
- * swtch.S). Kernel threads run their function and never return here.
+ * The first code of a new or unparked thread (park.c), on a new wasm
+ * stack (ret_from_fork in swtch.S). Kernel threads run their function and
+ * never return here.
  */
 static void
 wasm_kthread_start(void *arg, struct trapframe *frame __unused)

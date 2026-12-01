@@ -12,6 +12,7 @@
 struct mdthread {
 	int	md_spinlock_count;	/* (k) */
 	register_t md_saved_intr;	/* (k) interrupt flag before spinlock */
+	int	md_parked;		/* (t) parked by park.c */
 };
 
 struct mdproc {

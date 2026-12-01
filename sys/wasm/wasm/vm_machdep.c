@@ -139,6 +139,8 @@ void
 cpu_thread_alloc(struct thread *td)
 {
 	td->td_pcb = uma_zalloc(pcb_zone, M_WAITOK | M_ZERO);
+	/* The thread zone does not zero td_md. */
+	td->td_md.md_parked = 0;
 }
 
 void
