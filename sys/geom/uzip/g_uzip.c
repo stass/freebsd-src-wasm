@@ -44,6 +44,10 @@
 #include <sys/systm.h>
 #include <sys/kthread.h>
 
+#include <vm/vm.h>
+#include <vm/vm_page.h>
+#include <vm/pmap.h>
+
 #include <geom/geom.h>
 
 #include <geom/uzip/g_uzip.h>
@@ -167,6 +171,41 @@ g_uzip_softc_free(struct g_geom *gp)
 	gp->softc = NULL;
 }
 
+/*
+ * Copy len bytes from src (zeroes when src is NULL) into the request bp at
+ * offset off.  The request may be unmapped (G_PF_ACCEPT_UNMAPPED), so that
+ * the consumer above need not map it; such a request is filled through its
+ * pages.
+ */
+static void
+g_uzip_bio_fill(struct bio *bp, off_t off, const char *src, size_t len)
+{
+	char *va;
+	size_t n, pgoff;
+
+	if ((bp->bio_flags & BIO_UNMAPPED) == 0) {
+		if (src != NULL)
+			memcpy(bp->bio_data + off, src, len);
+		else
+			bzero(bp->bio_data + off, len);
+		return;
+	}
+	off += bp->bio_ma_offset;
+	while (len > 0) {
+		pgoff = off % PAGE_SIZE;
+		n = MIN(len, PAGE_SIZE - pgoff);
+		va = pmap_quick_enter_page(bp->bio_ma[off / PAGE_SIZE]);
+		if (src != NULL) {
+			memcpy(va + pgoff, src, n);
+			src += n;
+		} else
+			bzero(va + pgoff, n);
+		pmap_quick_remove_page(va);
+		off += n;
+		len -= n;
+	}
+}
+
 static int
 g_uzip_cached(struct g_geom *gp, struct bio *bp)
 {
@@ -183,7 +222,7 @@ g_uzip_cached(struct g_geom *gp, struct bio *bp)
 		usz = sc->blksz - blkofs;
 		if (bp->bio_resid < usz)
 			usz = bp->bio_resid;
-		memcpy(bp->bio_data + bp->bio_completed, sc->last_buf + blkofs,
+		g_uzip_bio_fill(bp, bp->bio_completed, sc->last_buf + blkofs,
 		    usz);
 		sc->req_cached++;
 		mtx_unlock(&sc->last_mtx);
@@ -248,7 +287,7 @@ g_uzip_request(struct g_geom *gp, struct bio *bp)
 		DPRINTF_BLK(GUZ_DBG_IO, start_blk, ("%s/%s: %p/%ju: "
 		    "filling %ju zero bytes\n", __func__, gp->name, gp,
 		    (uintmax_t)bp->bio_completed, (uintmax_t)zsize));
-		bzero(bp->bio_data + bp->bio_completed, zsize);
+		g_uzip_bio_fill(bp, bp->bio_completed, NULL, zsize);
 		bp->bio_completed += zsize;
 		bp->bio_resid -= zsize;
 		ofs += zsize;
@@ -309,6 +348,11 @@ g_uzip_request(struct g_geom *gp, struct bio *bp)
 		g_io_deliver(bp, ENOMEM);
 		return (1);
 	}
+	/* The clone inherits an unmapped request's pages; it reads here. */
+	bp2->bio_flags &= ~(BIO_UNMAPPED | BIO_VLIST);
+	bp2->bio_ma = NULL;
+	bp2->bio_ma_n = 0;
+	bp2->bio_ma_offset = 0;
 
 	DPRINTF_BRNG(GUZ_DBG_IO, start_blk, end_blk, ("%s/%s: %p: "
 	    "reading %jd bytes from offset %jd\n", __func__, gp->name, bp,
@@ -351,7 +395,7 @@ g_uzip_do(struct g_uzip_softc *sc, struct bio *bp)
 	struct g_provider *pp;
 	struct g_consumer *cp;
 	struct g_geom *gp;
-	char *data, *data2;
+	char *data;
 	off_t ofs;
 	size_t blk, blkofs, len, ulen, firstblk;
 	int err;
@@ -376,7 +420,6 @@ g_uzip_do(struct g_uzip_softc *sc, struct bio *bp)
 	firstblk = blk = ofs / sc->blksz;
 	blkofs = ofs % sc->blksz;
 	data = bp->bio_data + sc->toc[blk].offset % pp->sectorsize;
-	data2 = bp2->bio_data + bp2->bio_completed;
 	while (bp->bio_completed && bp2->bio_resid) {
 		if (blk > firstblk && !BLK_IS_CONT(sc, blk)) {
 			DPRINTF_BLK(GUZ_DBG_IO, blk, ("%s/%s: %p: backref'ed "
@@ -386,13 +429,14 @@ g_uzip_do(struct g_uzip_softc *sc, struct bio *bp)
 		}
 		ulen = MIN(sc->blksz - blkofs, bp2->bio_resid);
 		len = sc->toc[blk].blen;
-		DPRINTF(GUZ_DBG_IO, ("%s/%s: %p/%ju: data2=%p, ulen=%u, "
+		DPRINTF(GUZ_DBG_IO, ("%s/%s: %p/%ju: bio_data=%p, ulen=%u, "
 		    "data=%p, len=%u\n", __func__, gp->name, gp,
-		    bp->bio_completed, data2, (u_int)ulen, data, (u_int)len));
+		    bp->bio_completed, bp2->bio_data, (u_int)ulen, data,
+		    (u_int)len));
 		if (len == 0) {
 			/* All zero block: no cache update */
 zero_block:
-			bzero(data2, ulen);
+			g_uzip_bio_fill(bp2, bp2->bio_completed, NULL, ulen);
 		} else if (len <= bp->bio_completed) {
 			mtx_lock(&sc->last_mtx);
 			err = sc->dcp->decompress(sc->dcp, gp->name, data,
@@ -421,7 +465,8 @@ zero_block:
 				goto done;
 			}
 			sc->last_blk = blk;
-			memcpy(data2, sc->last_buf + blkofs, ulen);
+			g_uzip_bio_fill(bp2, bp2->bio_completed,
+			    sc->last_buf + blkofs, ulen);
 			mtx_unlock(&sc->last_mtx);
 			err = sc->dcp->rewind(sc->dcp, gp->name);
 			if (err != 0) {
@@ -434,7 +479,6 @@ zero_block:
 		} else
 			break;
 
-		data2 += ulen;
 		bp2->bio_completed += ulen;
 		bp2->bio_resid -= ulen;
 		bp->bio_completed -= len;
@@ -490,7 +534,8 @@ g_uzip_start(struct bio *bp)
 			return;
 		}
 	}
-	if (bp->bio_cmd != BIO_READ) {
+	/* Requests are filled through bio_data or bio_ma, never a vlist. */
+	if (bp->bio_cmd != BIO_READ || (bp->bio_flags & BIO_VLIST) != 0) {
 		g_io_deliver(bp, EOPNOTSUPP);
 		return;
 	}
@@ -906,6 +951,7 @@ g_uzip_taste(struct g_class *mp, struct g_provider *pp, int flags)
 	g_topology_lock();
 	pp2 = g_new_providerf(gp, "%s", gp->name);
 	pp2->sectorsize = 512;
+	pp2->flags |= G_PF_ACCEPT_UNMAPPED;
 	pp2->mediasize = (off_t)sc->nblocks * sc->blksz;
 	pp2->stripesize = pp->stripesize;
 	pp2->stripeoffset = pp->stripeoffset;
