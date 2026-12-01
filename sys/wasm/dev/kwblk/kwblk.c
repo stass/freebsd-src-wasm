@@ -26,12 +26,20 @@
  * completion frees one. A BIO_ORDERED bio waits until no PDU is in flight,
  * and the bios behind it wait until it ends. The interrupt handler only
  * schedules a task, which reaps the finished PDUs and completes their bios.
+ *
+ * A host disk with a write cache (KWBLK_F_FLUSH: e.g. a browser data disk
+ * in IndexedDB, saved on a flush; files and OPFS make writes durable on a
+ * flush) needs flushes, but FreeBSD's file systems do not send them (UFS
+ * only with journaled soft updates and debug.softdep.flushcache set).  So
+ * the driver flushes such a disk itself, KWBLK_FLUSH_DELAY after a write
+ * completes that no flush has covered yet, and at shutdown.
  */
 
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/bio.h>
 #include <sys/bus.h>
+#include <sys/eventhandler.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
@@ -40,6 +48,7 @@
 #include <sys/priority.h>
 #include <sys/taskqueue.h>
 
+#include <geom/geom.h>
 #include <geom/geom_disk.h>
 
 #include <vm/vm.h>
@@ -115,7 +124,12 @@ struct kwblk_softc {
 	device_t		dev;
 	struct disk		*disk;
 	struct kwblk_info	info;
+	struct timeout_task	flush_task;	/* the flush after writes */
+	bool			flush_armed;	/* under kwblk_mtx */
 };
+
+/* How long after a write the driver flushes a disk with a write cache. */
+#define	KWBLK_FLUSH_DELAY	hz
 
 /* The PDUs and their bios, the free ones, and the bios that wait for one. */
 static struct mtx kwblk_mtx;
@@ -128,6 +142,9 @@ static bool kwblk_have_intr;
 
 static struct taskqueue *kwblk_tq;
 static struct task kwblk_task;
+static struct kwblk_softc *kwblk_softcs[KWBLK_MAX_DEVS];
+
+static void	kwblk_strategy(struct bio *bp);
 
 static int
 kwblk_errno(int32_t status)
@@ -247,6 +264,58 @@ kwblk_finish(struct bio *bp, int error, struct bio_queue_head *done)
 	bioq_insert_tail(done, bp);
 }
 
+/*
+ * A write to sc completed: flush the disk's write cache soon, unless a
+ * flush is already due (it is sent after this completion, so it covers
+ * the write).
+ */
+static void
+kwblk_arm_flush(struct kwblk_softc *sc)
+{
+
+	mtx_assert(&kwblk_mtx, MA_OWNED);
+	if ((sc->info.flags & KWBLK_F_FLUSH) == 0 || sc->flush_armed)
+		return;
+	sc->flush_armed = true;
+	taskqueue_enqueue_timeout(kwblk_tq, &sc->flush_task,
+	    KWBLK_FLUSH_DELAY);
+}
+
+static void
+kwblk_flush_done(struct bio *bp)
+{
+
+	if (bp->bio_error != 0)
+		printf("kwblk%d: flush failed: %d\n", bp->bio_disk->d_unit,
+		    bp->bio_error);
+	g_destroy_bio(bp);
+}
+
+/*
+ * The delayed flush.  It runs on the thread that also completes requests,
+ * so it must not sleep for memory: if no bio is free it tries again later.
+ */
+static void
+kwblk_flush(void *arg, int pending __unused)
+{
+	struct kwblk_softc *sc;
+	struct bio *bp;
+
+	sc = arg;
+	bp = g_new_bio();
+	mtx_lock(&kwblk_mtx);
+	sc->flush_armed = false;
+	if (bp == NULL)
+		kwblk_arm_flush(sc);
+	mtx_unlock(&kwblk_mtx);
+	if (bp == NULL)
+		return;
+	bp->bio_cmd = BIO_FLUSH;
+	bp->bio_disk = sc->disk;
+	bp->bio_done = kwblk_flush_done;
+	kwblk_strategy(bp);
+}
+
 /* Free PDU slot and queue its bio, ended with host status, on done. */
 static void
 kwblk_end(int slot, int32_t status, struct bio_queue_head *done)
@@ -259,6 +328,8 @@ kwblk_end(int slot, int32_t status, struct bio_queue_head *done)
 	kwblk_free |= 1u << slot;
 	if ((bp->bio_flags & BIO_ORDERED) != 0)
 		kwblk_barrier = false;
+	if (bp->bio_cmd == BIO_WRITE && status == 0)
+		kwblk_arm_flush(bp->bio_disk->d_drv1);
 	kwblk_finish(bp, kwblk_errno(status), done);
 }
 
@@ -346,6 +417,33 @@ kwblk_reap(void *arg __unused, int pending __unused)
 	kwblk_done(&done);
 }
 
+/*
+ * After the final sync: flush the disks with a write cache and wait, since
+ * the delayed flush would not run before the kernel exits.
+ */
+static void
+kwblk_shutdown(void *arg __unused, int howto __unused)
+{
+	struct kwblk_softc *sc;
+	struct bio *bp;
+	int i;
+
+	if (SCHEDULER_STOPPED())
+		return;
+	for (i = 0; i < KWBLK_MAX_DEVS; i++) {
+		sc = kwblk_softcs[i];
+		if (sc == NULL || (sc->info.flags & KWBLK_F_FLUSH) == 0)
+			continue;
+		bp = g_alloc_bio();
+		bp->bio_cmd = BIO_FLUSH;
+		bp->bio_disk = sc->disk;
+		kwblk_strategy(bp);
+		if (biowait(bp, "kwflush") != 0)
+			printf("kwblk%d: flush failed: %d\n", i, bp->bio_error);
+		g_destroy_bio(bp);
+	}
+}
+
 /* WASM_IRQ_BLOCK: a filter, so leave the work to the task. */
 static void
 kwblk_intr(void *arg __unused)
@@ -384,6 +482,8 @@ kwblk_attach(device_t dev)
 	struct disk *dp;
 	u_int bsize;
 
+	if (device_get_unit(dev) >= KWBLK_MAX_DEVS)
+		return (ENXIO);
 	sc = device_get_softc(dev);
 	sc->dev = dev;
 	if (wasm_driver_block_info(device_get_unit(dev), &sc->info) < 0)
@@ -419,6 +519,8 @@ kwblk_attach(device_t dev)
 	}
 	strlcpy(dp->d_descr, "Host block device", sizeof(dp->d_descr));
 	sc->disk = dp;
+	TIMEOUT_TASK_INIT(kwblk_tq, &sc->flush_task, 0, kwblk_flush, sc);
+	kwblk_softcs[dp->d_unit] = sc;
 	disk_create(dp, DISK_VERSION);
 
 	device_printf(dev, "%ju MB, %u-byte blocks%s%s%s\n",
@@ -444,6 +546,8 @@ kwblk_modevent(module_t mod __unused, int type, void *data __unused)
 		    taskqueue_thread_enqueue, &kwblk_tq);
 		taskqueue_start_threads(&kwblk_tq, 1, PI_DISK, "kwblk taskq");
 		/* The attach refuses the disks if this fails. */
+		EVENTHANDLER_REGISTER(shutdown_post_sync, kwblk_shutdown, NULL,
+		    SHUTDOWN_PRI_DEFAULT);
 		error = wasm_intr_establish(WASM_IRQ_BLOCK, kwblk_intr, NULL);
 		kwblk_have_intr = error == 0;
 		return (error);
