@@ -27,6 +27,7 @@
 #include <machine/armreg.h>
 #include <machine/cpu.h>
 #include <machine/frame.h>
+#include <machine/md_var.h>
 #include <machine/pcb.h>
 
 static uma_zone_t pcb_zone;
@@ -57,6 +58,11 @@ cpu_fork(struct thread *td1, struct proc *p2, struct thread *td2, int flags)
 	td2->td_pcb->pcb_kfunc = NULL;
 	td2->td_pcb->pcb_arg = td2;
 
+	/*
+	 * A thread recycled with its proc keeps its old td_md: a recorded
+	 * restart (park.c) must not pass to the child.
+	 */
+	bzero(&td2->td_md, sizeof(td2->td_md));
 	/* fork_exit() releases the spin count. */
 	td2->td_md.md_spinlock_count = 1;
 	td2->td_md.md_saved_intr = 1;
@@ -78,6 +84,7 @@ cpu_set_syscall_retval(struct thread *td, int error)
 	switch (error) {
 	case ERESTART:
 		frame->tf_elr -= 4;
+		wasm_park_erestart(td, frame);
 		break;
 	case EJUSTRETURN:
 		break;
@@ -102,6 +109,7 @@ cpu_copy_thread(struct thread *td, struct thread *td0)
 	td->td_pcb->pcb_kfunc = NULL;
 	td->td_pcb->pcb_arg = td;
 
+	bzero(&td->td_md, sizeof(td->td_md));
 	td->td_md.md_spinlock_count = 1;
 	td->td_md.md_saved_intr = 1;
 }

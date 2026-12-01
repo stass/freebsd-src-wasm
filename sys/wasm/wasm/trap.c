@@ -245,6 +245,7 @@ wasm_user_mode(struct thread *td)
 		switch (ev) {
 		case KW_EV_SYSCALL:
 			cpu->budget -= MIN(cpu->budget, KW_ENTRY_COST);
+			wasm_park_syscall(td, tf);
 			syscallenter(td);
 			syscallret(td);
 			break;

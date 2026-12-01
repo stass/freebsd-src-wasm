@@ -13,6 +13,16 @@ struct mdthread {
 	int	md_spinlock_count;	/* (k) */
 	register_t md_saved_intr;	/* (k) interrupt flag before spinlock */
 	int	md_parked;		/* (t) parked by park.c */
+	/*
+	 * A call that a park cycle restarts (park.c, <sys/kpark.h>).
+	 * (*) kwparkd sets it under the thread lock while the thread sleeps;
+	 * the thread clears it at syscall entry.
+	 */
+	int	md_parkcut;		/* (*) kwparkd cut a sleep of this call */
+	int	md_parkrestart;		/* (k) the call returns ERESTART for it */
+	int	md_parkrestarted;	/* (k) this call is such a restart */
+	register_t md_parksvc;		/* (k) the svc to restart, or 0 */
+	sbintime_t md_parkdeadline;	/* (k) its deadline (KPARK_DEADLINE()) */
 };
 
 struct mdproc {

@@ -51,10 +51,15 @@
 #include <sys/priv.h>
 #include <sys/proc.h>
 #include <sys/sched.h>
+#include <sys/signalvar.h>
 #include <sys/sleepqueue.h>
 #include <sys/sx.h>
+#include <sys/syscall.h>
 #include <sys/sysctl.h>
 
+#include <machine/armreg.h>
+#include <machine/frame.h>
+#include <machine/kpark.h>
 #include <machine/md_var.h>
 #include <machine/pcb.h>
 
@@ -126,6 +131,82 @@ wasm_park_user(struct thread *td)
 	panic("wasm_park_user: a parked thread returned");
 }
 
+/*
+ * Restarting a call (<sys/kpark.h>). Most calls whose sleep a cycle cuts
+ * return ERESTART and run again from their svc unnoticed. The few that
+ * turn ERESTART into EINTR, so that a relative timeout does not start
+ * over, keep their deadline with KPARK_DEADLINE() and ask kpark_restart()
+ * whether a cycle cut the sleep; if so they return ERESTART after all.
+ * When the call returns, wasm_park_erestart() records the address of its
+ * svc. When that svc runs again, wasm_park_syscall() marks the call as
+ * the restarted one, and KPARK_DEADLINE() gives the deadline back. A
+ * signal handler that runs in between ends the call with EINTR, as it
+ * would have without the cycle (wasm_park_sendsig()).
+ */
+bool
+kpark_restart(struct thread *td)
+{
+	MPASS(td == curthread);
+	if (!td->td_md.md_parkcut)
+		return (false);
+	td->td_md.md_parkrestart = 1;
+	return (true);
+}
+
+/* A syscall enters; tf_elr is past its svc. */
+void
+wasm_park_syscall(struct thread *td, struct trapframe *tf)
+{
+	struct mdthread *md;
+
+	md = &td->td_md;
+	md->md_parkrestarted = md->md_parksvc != 0 &&
+	    md->md_parksvc == tf->tf_elr - 4;
+	md->md_parksvc = 0;
+	md->md_parkcut = 0;
+	md->md_parkrestart = 0;
+}
+
+/*
+ * The call returns ERESTART; tf_elr is back at its svc. If kpark_restart()
+ * asked for it, record the restart and put back the first argument
+ * register, which kern_sigsuspend() has overwritten with its result.
+ */
+void
+wasm_park_erestart(struct thread *td, struct trapframe *tf)
+{
+	struct syscall_args *sa;
+
+	if (!td->td_md.md_parkrestart)
+		return;
+	td->td_md.md_parkrestart = 0;
+	td->td_md.md_parksvc = tf->tf_elr;
+	sa = &td->td_sa;
+	if (sa->original_code == SYS_syscall ||
+	    sa->original_code == SYS___syscall)
+		tf->tf_x[0] = sa->code;
+	else
+		tf->tf_x[0] = sa->args[0];
+}
+
+/*
+ * A signal handler is about to run. A recorded restart is undone: the
+ * call returns EINTR, as it would have without the cycle.
+ */
+void
+wasm_park_sendsig(struct thread *td, struct trapframe *tf, ksiginfo_t *ksi)
+{
+	/* A trap at the svc (its page unmapped meanwhile) is no call's end. */
+	if (td->td_md.md_parksvc != 0 &&
+	    tf->tf_elr == td->td_md.md_parksvc &&
+	    (ksi->ksi_flags & KSI_TRAP) == 0) {
+		tf->tf_elr += 4;
+		tf->tf_x[0] = EINTR;
+		tf->tf_spsr |= PSR_C;
+	}
+	td->td_md.md_parksvc = 0;
+}
+
 /* Name td in buf as "comm[pid]:what it waits for". */
 static void
 park_name(struct thread *td, char *buf, size_t len)
@@ -183,9 +264,10 @@ park_kick_users(char *blocker, size_t len)
 			 * sleep again), an exiting process and a stopped one.
 			 */
 			if (TD_CAN_ABORT(td) && (p->p_flag &
-			    (P_PPWAIT | P_WEXIT | P_STOPPED_SIG)) == 0)
+			    (P_PPWAIT | P_WEXIT | P_STOPPED_SIG)) == 0) {
+				td->td_md.md_parkcut = 1;
 				sleepq_abort(td, ERESTART);
-			else
+			} else
 				thread_unlock(td);
 		}
 		PROC_UNLOCK(p);
