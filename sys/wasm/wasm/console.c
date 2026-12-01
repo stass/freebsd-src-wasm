@@ -5,7 +5,8 @@
  *
  * The system console over the host's stdin and stdout (WASI fds 0 and 1),
  * as a console driver and the tty "kwcons". Input is polled by a callout,
- * as riscv's SBI console does.
+ * as riscv's SBI console does; so is the host terminal's size, which the
+ * tty reports (TIOCGWINSZ) and announces with SIGWINCH when it changes.
  */
 
 #include <sys/param.h>
@@ -14,8 +15,14 @@
 #include <sys/kdb.h>
 #include <sys/kernel.h>
 #include <sys/tty.h>
+#include <sys/ttycom.h>
 
 #include <machine/wasm.h>
+
+/* The host terminal's size: rows << 16 | cols, 0 if unknown. */
+uint32_t wasm_driver_console_size(void)
+    __attribute__((import_module("unkernel"),
+    import_name("wasm_driver_console_size")));
 
 /* Ticks between input polls. */
 #define	KWCONS_POLL_HZ	50
@@ -28,6 +35,7 @@ static struct ttydevsw kwcons_ttydevsw = {
 };
 
 static struct tty *kwcons_tp;
+static uint32_t kwcons_size;
 static struct callout kwcons_callout;
 static int kwcons_polltime;
 #if defined(KDB)
@@ -111,12 +119,30 @@ kwcons_outwakeup(struct tty *tp)
 		wasm_write(1, buf, len);
 }
 
+/* Take a new host terminal size; called with the tty locked. */
+static void
+kwcons_winsize(void)
+{
+	struct winsize ws;
+	uint32_t size;
+
+	size = wasm_driver_console_size();
+	if (size == kwcons_size || (size & 0xffff) == 0 || (size >> 16) == 0)
+		return;
+	kwcons_size = size;
+	memset(&ws, 0, sizeof(ws));
+	ws.ws_row = size >> 16;
+	ws.ws_col = size & 0xffff;
+	tty_set_winsize(kwcons_tp, &ws);
+}
+
 static void
 kwcons_timeout(void *arg __unused)
 {
 	int c;
 
 	tty_lock(kwcons_tp);
+	kwcons_winsize();
 	while ((c = kwcons_cngetc(NULL)) != -1)
 		ttydisc_rint(kwcons_tp, c, 0);
 	ttydisc_rint_done(kwcons_tp);
