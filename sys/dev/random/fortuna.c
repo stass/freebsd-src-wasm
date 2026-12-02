@@ -365,8 +365,13 @@ random_fortuna_process_event(struct harvest_event *event)
 	 * to incorporate that as soon as possible.  Override destingation pool
 	 * for immediate next use.
 	 */
-	if (event->he_source == RANDOM_PURE_VMGENID)
+	if (event->he_source == RANDOM_PURE_VMGENID) {
 		pl = 0;
+#ifdef _KERNEL
+		/* Uptime may not have moved: do not hold the reseed back. */
+		fortuna_state.fs_lasttime = 0;
+#endif
+	}
 	/*
 	 * We ignore low entropy static/counter fields towards the end of the
 	 * he_event structure in order to increase measurable entropy when
