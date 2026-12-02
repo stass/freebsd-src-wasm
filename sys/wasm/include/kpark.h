@@ -21,18 +21,27 @@ bool	kpark_restart(struct thread *td);
 #define	KPARK_RESTARTED(td)	((td)->td_md.md_parkrestarted != 0)
 
 /* The park points of kernel threads (park.c). */
+struct cv;
+struct lock_object;
 extern u_int wasm_park_kthreads;
-void	kpark_point(void (*fn)(void *), void *arg, bool locked);
+void	kpark_sleep(const void *chan, struct lock_object *lock,
+	    void (*fn)(void *), void *arg);
+void	kpark_cv_wait(struct cv *cvp, struct lock_object *lock,
+	    void (*fn)(void *), void *arg);
+void	kpark_iwait(void (*fn)(void *), void *arg);
 
 #define	KPARK_PENDING()							\
 	__predict_false(*(volatile u_int *)&wasm_park_kthreads != 0)
-#define	KPARK_POINT(fn, arg) do {					\
+/* A sleep's point runs each time: it marks the sleep kwparkd may end. */
+#define	KPARK_MSLEEP(chan, lock, fn, arg)				\
+	kpark_sleep((chan), &(lock)->lock_object, (fn), (arg))
+#define	KPARK_TSLEEP(chan, fn, arg)					\
+	kpark_sleep((chan), NULL, (fn), (arg))
+#define	KPARK_CV_WAIT(cvp, lock, fn, arg)				\
+	kpark_cv_wait((cvp), &(lock)->lock_object, (fn), (arg))
+#define	KPARK_IWAIT(fn, arg) do {					\
 	if (KPARK_PENDING())						\
-		kpark_point((fn), (arg), false);			\
-} while (0)
-#define	KPARK_POINT_LOCKED(fn, arg) do {				\
-	if (KPARK_PENDING())						\
-		kpark_point((fn), (arg), true);				\
+		kpark_iwait((fn), (arg));				\
 } while (0)
 
 #endif /* !_MACHINE_KPARK_H_ */

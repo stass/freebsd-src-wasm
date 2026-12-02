@@ -34,30 +34,35 @@
  */
 
 /*
- * Kernel threads park at a park point, one in each loop, where the thread
- * holds no lock and nothing on its stack is linked anywhere. A cycle wakes
- * a sleeping kernel thread without cause, or ends the wait of an interrupt
- * thread; its loop finds no work and comes round to the point, where it
- * would otherwise sleep:
+ * Kernel threads park at a park point, one in each loop: right before the
+ * sleep (or interrupt thread's wait) the loop idles in, where the thread
+ * holds no lock but the sleep's and nothing on its stack is linked
+ * anywhere:
  *
- *	if (KPARK_PENDING()) {
- *		<drop the loop's lock>;
- *		KPARK_POINT(fn, arg);
- *		<take it again>;
- *		continue;
+ *	while (<no work>) {
+ *		KPARK_MSLEEP(chan, &mtx, fn, arg);
+ *		msleep(chan, &mtx, pri, wmesg, timo);
  *	}
- *	...sleep...
  *
- * A parked thread does not return from KPARK_POINT(): after the cycle it
- * starts afresh in fn(arg), which enters the loop again, so a loop local
- * that carries state from one round to the next is lost. When no cycle
- * runs, KPARK_POINT() returns at once. A thread that idles as an
- * interrupt thread does (TD_SET_IWAIT) parks instead with
- * KPARK_POINT_LOCKED(), under the thread lock it would set IWAIT under,
- * so that no wakeup is lost between its test for work and its park;
- * whoever ends its idle wait may also wake it from its park, and it then
- * starts afresh, finds its work and parks again. On other architectures
- * KPARK_PENDING() is false and the points are empty.
+ * While a cycle asks for it, the thread parks there instead of sleeping:
+ * it sleeps on chan as a parked thread, having dropped the lock, and does
+ * not return. When woken, by the wakeup() that would have ended its sleep
+ * or at the end of the cycle, it starts afresh in fn(arg), which enters
+ * the loop again; it serves whatever work woke it and parks again. A loop
+ * local that carries state from one round to the next is lost, and setup
+ * before the loop runs again unless fn skips it. Otherwise the point
+ * returns with the lock still held. Either way it marks chan as the sleep
+ * a cycle may end: a cycle ends that sleep without cause, and the loop
+ * comes round to its point; it ends no other sleep of the thread.
+ * KPARK_TSLEEP() is the point before a sleep without a lock,
+ * KPARK_CV_WAIT() before a wait on a condition variable. Under a sleepable
+ * lock (sx, rwlock) a wakeup that comes while the point drops the lock is
+ * seen only when the sleep that follows times out, so such a point comes
+ * before a timed sleep. A thread that idles as an interrupt thread does
+ * (TD_SET_IWAIT) parks instead with KPARK_IWAIT(), under the thread lock
+ * it would set IWAIT under, so that no wakeup is lost between its test for
+ * work and its park; whoever ends its idle wait also wakes it from its
+ * park. On other architectures the points are empty.
  */
 #ifdef __wasm__
 #include <machine/kpark.h>
@@ -65,9 +70,12 @@
 #define	KPARK_DEADLINE(td, sbtp)	do { (void)(td); (void)(sbtp); } while (0)
 #define	KPARK_RESTART(td)		((void)(td), false)
 #define	KPARK_RESTARTED(td)		((void)(td), false)
-#define	KPARK_PENDING()			false
-#define	KPARK_POINT(fn, arg)		do { (void)(fn); (void)(arg); } while (0)
-#define	KPARK_POINT_LOCKED(fn, arg)	KPARK_POINT(fn, arg)
+#define	KPARK_MSLEEP(chan, lock, fn, arg) do {				\
+	(void)(chan); (void)(lock); (void)(fn); (void)(arg);		\
+} while (0)
+#define	KPARK_TSLEEP(chan, fn, arg)	KPARK_MSLEEP(chan, NULL, fn, arg)
+#define	KPARK_CV_WAIT(cvp, lock, fn, arg) KPARK_MSLEEP(cvp, lock, fn, arg)
+#define	KPARK_IWAIT(fn, arg)		KPARK_MSLEEP(NULL, NULL, fn, arg)
 #endif
 #endif /* _KERNEL */
 

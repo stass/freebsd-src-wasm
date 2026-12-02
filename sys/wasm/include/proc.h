@@ -14,6 +14,12 @@ struct mdthread {
 	register_t md_saved_intr;	/* (k) interrupt flag before spinlock */
 	int	md_parked;		/* (t) parked by park.c */
 	/*
+	 * The channel of the last park point this kernel thread passed: the
+	 * sleep a park cycle may end (park.c). (k) kwparkd reads it while
+	 * the thread sleeps.
+	 */
+	const void *md_parkchan;
+	/*
 	 * A call that a park cycle restarts (park.c, <sys/kpark.h>).
 	 * (*) kwparkd sets it under the thread lock while the thread sleeps;
 	 * the thread clears it at syscall entry.
