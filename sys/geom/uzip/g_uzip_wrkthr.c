@@ -31,6 +31,7 @@
 #include <sys/bio.h>
 #include <sys/proc.h>
 #include <sys/sched.h>
+#include <sys/kpark.h>
 #include <sys/kthread.h>
 #include <sys/malloc.h>
 
@@ -57,6 +58,12 @@ g_uzip_wrkthr(void *arg)
 			kproc_exit(0);
 		}
 		bp = bioq_takefirst(&sc->bio_queue);
+		if (!bp && KPARK_PENDING()) {
+			/* Park for a machine snapshot instead of sleeping. */
+			mtx_unlock(&sc->queue_mtx);
+			KPARK_POINT(g_uzip_wrkthr, arg);
+			continue;
+		}
 		if (!bp) {
 			msleep(sc, &sc->queue_mtx, PRIBIO | PDROP,
 			    "wrkwait", 0);

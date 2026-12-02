@@ -69,6 +69,7 @@
 #include <sys/disk.h>
 #include <sys/fcntl.h>
 #include <sys/kernel.h>
+#include <sys/kpark.h>
 #include <sys/kthread.h>
 #include <sys/limits.h>
 #include <sys/linker.h>
@@ -1283,6 +1284,12 @@ md_kthread(void *arg)
 			kproc_exit(0);
 		}
 		bp = bioq_takefirst(&sc->bio_queue);
+		if (!bp && KPARK_PENDING()) {
+			/* Park for a machine snapshot instead of sleeping. */
+			mtx_unlock(&sc->queue_mtx);
+			KPARK_POINT(md_kthread, arg);
+			continue;
+		}
 		if (!bp) {
 			msleep(sc, &sc->queue_mtx, PRIBIO | PDROP, "mdwait", 0);
 			continue;

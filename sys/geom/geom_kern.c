@@ -38,6 +38,7 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
+#include <sys/kpark.h>
 #include <sys/eventhandler.h>
 #include <sys/malloc.h>
 #include <sys/bio.h>
@@ -92,8 +93,10 @@ g_up_procbody(void *arg)
 	thread_lock(g_up_td);
 	sched_prio(g_up_td, PRIBIO);
 	thread_unlock(g_up_td);
+	/* It returns only to park for a machine snapshot. */
 	for(;;) {
 		g_io_schedule_up(g_up_td);
+		KPARK_POINT(g_up_procbody, arg);
 	}
 }
 
@@ -104,8 +107,10 @@ g_down_procbody(void *arg)
 	thread_lock(g_down_td);
 	sched_prio(g_down_td, PRIBIO);
 	thread_unlock(g_down_td);
+	/* It returns only to park for a machine snapshot. */
 	for(;;) {
 		g_io_schedule_down(g_down_td);
+		KPARK_POINT(g_down_procbody, arg);
 	}
 }
 
@@ -116,8 +121,11 @@ g_event_procbody(void *arg)
 	thread_lock(g_event_td);
 	sched_prio(g_event_td, PRIBIO);
 	thread_unlock(g_event_td);
-	g_run_events();
-	/* NOTREACHED */
+	/* It returns only to park for a machine snapshot. */
+	for (;;) {
+		g_run_events();
+		KPARK_POINT(g_event_procbody, arg);
+	}
 }
 
 int
