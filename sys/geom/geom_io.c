@@ -823,13 +823,11 @@ g_io_schedule_down(struct thread *tp __unused)
 	for(;;) {
 		g_bioq_lock(&g_bio_run_down);
 		bp = g_bioq_first(&g_bio_run_down);
-		if (bp == NULL && KPARK_PENDING()) {
-			/* g_down_procbody() parks for a machine snapshot. */
-			g_bioq_unlock(&g_bio_run_down);
-			return;
-		}
 		if (bp == NULL) {
 			CTR0(KTR_GEOM, "g_down going to sleep");
+			KPARK_MSLEEP(&g_wait_down,
+			    &g_bio_run_down.bio_queue_lock, g_down_procbody,
+			    NULL);
 			msleep(&g_wait_down, &g_bio_run_down.bio_queue_lock,
 			    PRIBIO | PDROP, "-", 0);
 			continue;
@@ -889,13 +887,10 @@ g_io_schedule_up(struct thread *tp __unused)
 	for(;;) {
 		g_bioq_lock(&g_bio_run_up);
 		bp = g_bioq_first(&g_bio_run_up);
-		if (bp == NULL && KPARK_PENDING()) {
-			/* g_up_procbody() parks for a machine snapshot. */
-			g_bioq_unlock(&g_bio_run_up);
-			return;
-		}
 		if (bp == NULL) {
 			CTR0(KTR_GEOM, "g_up going to sleep");
+			KPARK_MSLEEP(&g_wait_up,
+			    &g_bio_run_up.bio_queue_lock, g_up_procbody, NULL);
 			msleep(&g_wait_up, &g_bio_run_up.bio_queue_lock,
 			    PRIBIO | PDROP, "-", 0);
 			continue;

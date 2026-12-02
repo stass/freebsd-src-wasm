@@ -286,17 +286,15 @@ g_run_events(void)
 			mtx_unlock(&g_eventlock);
 			g_wither_washer();
 			g_topology_unlock();
-		} else if (KPARK_PENDING()) {
-			/* g_event_procbody() parks for a machine snapshot. */
-			g_topology_unlock();
-			mtx_unlock(&g_eventlock);
-			return;
 		} else {
 			g_topology_unlock();
+			KPARK_MSLEEP(&g_wait_event, &g_eventlock,
+			    g_event_procbody, NULL);
 			msleep(&g_wait_event, &g_eventlock, PRIBIO | PDROP,
 			    "-", 0);
 		}
 	}
+	/* NOTREACHED */
 }
 
 void

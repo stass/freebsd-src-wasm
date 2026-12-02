@@ -1284,13 +1284,8 @@ md_kthread(void *arg)
 			kproc_exit(0);
 		}
 		bp = bioq_takefirst(&sc->bio_queue);
-		if (!bp && KPARK_PENDING()) {
-			/* Park for a machine snapshot instead of sleeping. */
-			mtx_unlock(&sc->queue_mtx);
-			KPARK_POINT(md_kthread, arg);
-			continue;
-		}
 		if (!bp) {
+			KPARK_MSLEEP(sc, &sc->queue_mtx, md_kthread, arg);
 			msleep(sc, &sc->queue_mtx, PRIBIO | PDROP, "mdwait", 0);
 			continue;
 		}

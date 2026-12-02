@@ -67,6 +67,9 @@ void g_io_schedule_up(struct thread *tp);
 
 /* geom_kern.c / geom_kernsim.c */
 void g_init(void);
+void g_up_procbody(void *arg);
+void g_down_procbody(void *arg);
+void g_event_procbody(void *arg);
 extern struct thread *g_up_td;
 extern struct thread *g_down_td;
 extern int g_shutdown;
