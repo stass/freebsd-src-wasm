@@ -20,4 +20,19 @@ bool	kpark_restart(struct thread *td);
 #define	KPARK_RESTART(td)	kpark_restart(td)
 #define	KPARK_RESTARTED(td)	((td)->td_md.md_parkrestarted != 0)
 
+/* The park points of kernel threads (park.c). */
+extern u_int wasm_park_kthreads;
+void	kpark_point(void (*fn)(void *), void *arg, bool locked);
+
+#define	KPARK_PENDING()							\
+	__predict_false(*(volatile u_int *)&wasm_park_kthreads != 0)
+#define	KPARK_POINT(fn, arg) do {					\
+	if (KPARK_PENDING())						\
+		kpark_point((fn), (arg), false);			\
+} while (0)
+#define	KPARK_POINT_LOCKED(fn, arg) do {				\
+	if (KPARK_PENDING())						\
+		kpark_point((fn), (arg), true);				\
+} while (0)
+
 #endif /* !_MACHINE_KPARK_H_ */

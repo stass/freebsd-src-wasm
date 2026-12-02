@@ -30,12 +30,24 @@
  * reaches the loop head within a slice of running. Then kwparkd unparks
  * them all.
  *
+ * With machdep.park.kernel set, the cycle goes on to the kernel threads
+ * once every user thread has parked. They park at their loops' park
+ * points (KPARK_POINT(), <sys/kpark.h>) while wasm_park_kthreads is set.
+ * kwparkd brings each to its point by waking it without cause: a sleep
+ * with sleepq_remove() (sleepq_abort() is for interruptible sleeps only),
+ * an interrupt thread's or softclock's wait by ending it. The loop finds
+ * no work and comes round. Then kwparkd parks itself, and the idle thread
+ * runs: in cpu_idle() it checks that no thread but itself has PCB_STARTED,
+ * the consistent point, and wakes kwparkd alone, which unparks the rest.
+ * An interrupt may wake a parked interrupt thread or softclock meanwhile;
+ * it starts afresh, serves its work and parks again.
+ *
  * A cycle fails when a user thread does not park in time: a stopped or
  * traced process (its threads are suspended inside ast()), an
  * uninterruptible sleep, a vfork child that does not exec (it parks only
  * once it has released its parent, which waits uninterruptibly in
  * ast_vfork()). The failure names the first such thread as
- * "comm[pid]:wmesg".
+ * "comm[pid]:wmesg"; a kernel thread without a park point fails it too.
  *
  * sysctl machdep.park.request asks for a cycle; the other nodes of
  * machdep.park report how the last one went and count the threads
@@ -72,6 +84,12 @@
 
 /* Set while a cycle parks user threads; wasm_user_mode() tests it. */
 u_int wasm_park_users;
+/* Set while a cycle parks kernel threads; KPARK_PENDING() tests it. */
+u_int wasm_park_kthreads;
+/* Set while kwparkd waits parked for the idle thread's check. */
+u_int wasm_park_point;
+/* machdep.park.kernel: cycles park the kernel threads too. */
+static int park_kernel;
 
 /*
  * The cycles: requested and ended (the request handler and kwparkd
@@ -85,7 +103,24 @@ static u_int park_done;			/* (m) cycles ended; read unlocked */
 static int park_result;			/* (m) errno of the last cycle */
 static u_int park_users;		/* (m) threads it parked */
 static u_int park_usecs;		/* (m) its time */
+static u_int park_kthreads;		/* (m) kernel threads it parked */
+static u_int park_points;		/* (m) cycles that reached the point */
 static char park_blocker[MAXCOMLEN + 32] = "-"; /* (m) what failed it */
+
+/*
+ * The cycle in progress. kwparkd's own park loses its stack, so what it
+ * carries over the point is here; only kwparkd and, while kwparkd is
+ * parked, the idle thread touch it.
+ */
+static struct {
+	u_int		req;		/* the request it ends */
+	sbintime_t	start;
+	int		kernel;		/* park_kernel when it started */
+	int		error;
+	char		blocker[sizeof(park_blocker)];
+	char		others[1024];	/* kernel threads not parked */
+} park_cyc;
+static struct thread *kwparkd_td;
 
 /* Totals over all cycles. */
 static u_int park_parked;		/* (a) threads parked */
@@ -99,6 +134,29 @@ park_resume_user(void *arg __unused, struct trapframe *frame __unused)
 }
 
 /*
+ * Park td, the current thread, locked: it waits until unparked, and then
+ * starts afresh in its continuation, func through fork_exit() for a user
+ * thread, kfunc(arg) for a kernel thread.
+ */
+static void __dead2
+park_thread(struct thread *td, void (*func)(void *, struct trapframe *),
+    void (*kfunc)(void *), void *arg)
+{
+	struct pcb *pcb;
+
+	THREAD_LOCK_ASSERT(td, MA_OWNED);
+	pcb = td->td_pcb;
+	pcb->pcb_func = func;
+	pcb->pcb_kfunc = kfunc;
+	pcb->pcb_arg = arg;
+	pcb->pcb_flags &= ~PCB_STARTED;
+	td->td_md.md_parked = 1;
+	TD_SET_IWAIT(td);
+	mi_switch(SW_VOL | SWT_IWAIT);
+	panic("park_thread: a parked thread returned");
+}
+
+/*
  * Park td, the current user thread, at the head of the wasm_user_mode()
  * loop while a cycle asks for it. A vfork child parks only once it has
  * released its parent (P_PPWAIT is cleared by the child itself).
@@ -106,29 +164,60 @@ park_resume_user(void *arg __unused, struct trapframe *frame __unused)
 void
 wasm_park_user(struct thread *td)
 {
-	struct pcb *pcb;
-
 	if ((td->td_proc->p_flag & P_PPWAIT) != 0)
 		return;
 	KASSERT(td->td_critnest == 0 && td->td_locks == 0 &&
 	    td->td_md.md_spinlock_count == 0,
 	    ("wasm_park_user: %p holds a lock or a critical section", td));
-	pcb = td->td_pcb;
 	thread_lock(td);
 	/* kwparkd clears the flag before it unparks anyone. */
 	if (atomic_load_acq_int(&wasm_park_users) == 0) {
 		thread_unlock(td);
 		return;
 	}
-	pcb->pcb_func = park_resume_user;
-	pcb->pcb_kfunc = NULL;
-	pcb->pcb_arg = NULL;
-	pcb->pcb_flags &= ~PCB_STARTED;
-	td->td_md.md_parked = 1;
 	atomic_add_int(&park_parked, 1);
-	TD_SET_IWAIT(td);
-	mi_switch(SW_VOL | SWT_IWAIT);
-	panic("wasm_park_user: a parked thread returned");
+	park_thread(td, park_resume_user, NULL, NULL);
+}
+
+/*
+ * A kernel thread's park point (<sys/kpark.h>): park while a cycle asks
+ * for it, to start afresh in fn(arg). The thread holds nothing but, if
+ * locked, its thread lock, which keeps kwparkd off the CPU.
+ */
+void
+kpark_point(void (*fn)(void *), void *arg, bool locked)
+{
+	struct thread *td;
+
+	td = curthread;
+	KASSERT((td->td_proc->p_flag & P_KPROC) != 0,
+	    ("kpark_point: user thread %p", td));
+	KASSERT(td->td_locks == 0 && td->td_rw_rlocks == 0 &&
+	    td->td_md.md_spinlock_count == (locked ? 1 : 0) &&
+	    td->td_critnest == (locked ? 1 : 0) && td->td_pinned == 0 &&
+	    td->td_no_sleeping == 0,
+	    ("kpark_point: %p holds a lock, a pin or a section", td));
+	if (!locked)
+		thread_lock(td);
+	THREAD_LOCK_ASSERT(td, MA_OWNED);
+	/* kwparkd clears the flag before it unparks anyone. */
+	if (atomic_load_acq_int(&wasm_park_kthreads) == 0) {
+		if (!locked)
+			thread_unlock(td);
+		return;
+	}
+	/*
+	 * A thread restarts with its C stack below td_frame (ret_from_fork).
+	 * thread0's is proc0_tf, outside its stack; its boot stack, whose
+	 * frames are dead once it parks, takes the restarts. Nothing forks
+	 * from thread0 once it has reached a park point.
+	 */
+	if (td == &thread0)
+		td->td_frame = (struct trapframe *)td_kstack_top(td) - 1;
+	KASSERT((char *)td->td_frame >= td->td_kstack &&
+	    (char *)(td->td_frame + 1) <= td_kstack_top(td),
+	    ("kpark_point: %p would restart outside its stack", td));
+	park_thread(td, NULL, fn, arg);
 }
 
 /*
@@ -224,16 +313,18 @@ park_name(struct thread *td, char *buf, size_t len)
 		what = "running";
 	else
 		what = "-";
-	snprintf(buf, len, "%s[%d]:%s", td->td_proc->p_comm,
-	    td->td_proc->p_pid, what);
+	/* A kernel process has many threads; their names tell them apart. */
+	snprintf(buf, len, "%s[%d]:%s",
+	    (td->td_proc->p_flag & P_KPROC) != 0 ? td->td_name :
+	    td->td_proc->p_comm, td->td_proc->p_pid, what);
 }
 
 /*
  * Count the user threads not parked, and cut their interruptible sleeps
- * short. The first is named in blocker.
+ * short. The first is named in park_cyc.blocker.
  */
 static int
-park_kick_users(char *blocker, size_t len)
+park_kick_users(void)
 {
 	struct proc *p;
 	struct thread *td;
@@ -257,7 +348,8 @@ park_kick_users(char *blocker, size_t len)
 				continue;
 			}
 			if (left++ == 0)
-				park_name(td, blocker, len);
+				park_name(td, park_cyc.blocker,
+				    sizeof(park_cyc.blocker));
 			/*
 			 * Threads that cannot park are left asleep: a vfork
 			 * child before it releases its parent (it would only
@@ -276,83 +368,237 @@ park_kick_users(char *blocker, size_t len)
 	return (left);
 }
 
-/* Unpark every parked user thread; return how many there were. */
-static u_int
-park_unpark_users(void)
+/*
+ * Count the kernel threads not parked and wake each without cause, so
+ * that its loop comes round to its park point. The first is named in
+ * park_cyc.blocker, the next ones in park_cyc.others. A new thread, a
+ * parked one and a dead one have no PCB_STARTED.
+ */
+static int
+park_kick_kthreads(void)
 {
+	char name[sizeof(park_blocker)];
 	struct proc *p;
 	struct thread *td;
-	u_int n;
+	const void *wchan;
+	int left;
 
-	n = 0;
+	left = 0;
+	park_cyc.others[0] = '\0';
 	sx_slock(&allproc_lock);
 	FOREACH_PROC_IN_SYSTEM(p) {
 		PROC_LOCK(p);
-		if ((p->p_flag & P_KPROC) != 0) {
+		if (p->p_state != PRS_NORMAL || (p->p_flag & P_KPROC) == 0) {
 			PROC_UNLOCK(p);
 			continue;
 		}
 		FOREACH_THREAD_IN_PROC(p, td) {
+			if (td == curthread || TD_IS_IDLETHREAD(td))
+				continue;
 			thread_lock(td);
-			if (td->td_md.md_parked) {
-				td->td_md.md_parked = 0;
+			if ((td->td_pcb->pcb_flags & PCB_STARTED) == 0) {
+				thread_unlock(td);
+				continue;
+			}
+			if (left++ == 0)
+				park_name(td, park_cyc.blocker,
+				    sizeof(park_cyc.blocker));
+			else {
+				park_name(td, name, sizeof(name));
+				strlcat(park_cyc.others, name,
+				    sizeof(park_cyc.others));
+				strlcat(park_cyc.others, "\n",
+				    sizeof(park_cyc.others));
+			}
+			if (TD_ON_SLEEPQ(td)) {
+				wchan = td->td_wchan;
+				thread_unlock(td);
+				sleepq_remove(td, wchan);
+			} else if (TD_AWAITING_INTR(td)) {
 				TD_CLR_IWAIT(td);
 				sched_wakeup(td, SRQ_BORING);
-				n++;
 			} else
 				thread_unlock(td);
 		}
 		PROC_UNLOCK(p);
 	}
 	sx_sunlock(&allproc_lock);
-	return (n);
+	return (left);
 }
 
-/* One park-and-resume cycle, to end request req. */
+/*
+ * Unpark every parked thread and count them. A parked interrupt thread
+ * that an interrupt has woken meanwhile is runnable or running already.
+ */
 static void
-park_cycle(u_int req)
+park_unpark(u_int *users, u_int *kthreads)
 {
-	char blocker[sizeof(park_blocker)];
+	struct proc *p;
+	struct thread *td;
+
+	*users = *kthreads = 0;
+	sx_slock(&allproc_lock);
+	FOREACH_PROC_IN_SYSTEM(p) {
+		PROC_LOCK(p);
+		FOREACH_THREAD_IN_PROC(p, td) {
+			thread_lock(td);
+			if (!td->td_md.md_parked) {
+				thread_unlock(td);
+				continue;
+			}
+			td->td_md.md_parked = 0;
+			if (TD_AWAITING_INTR(td) &&
+			    (td->td_pcb->pcb_flags & PCB_STARTED) == 0) {
+				TD_CLR_IWAIT(td);
+				sched_wakeup(td, SRQ_BORING);
+				if ((p->p_flag & P_KPROC) != 0)
+					(*kthreads)++;
+				else
+					(*users)++;
+			} else
+				thread_unlock(td);
+		}
+		PROC_UNLOCK(p);
+	}
+	sx_sunlock(&allproc_lock);
+}
+
+/*
+ * Kick with kick until every thread it counts has parked, or time is up;
+ * the kick names the first thread left in park_cyc.blocker.
+ */
+static int
+park_wait(int (*kick)(void))
+{
 	sbintime_t start;
-	u_int users;
-	int error;
 
 	start = sbinuptime();
-	atomic_store_rel_int(&wasm_park_users, 1);
 	for (;;) {
-		if (park_kick_users(blocker, sizeof(blocker)) == 0) {
-			error = 0;
-			break;
-		}
-		if (sbinuptime() - start >= PARK_TIMEOUT) {
-			error = EBUSY;
-			break;
-		}
+		if (kick() == 0)
+			return (0);
+		if (sbinuptime() - start >= PARK_TIMEOUT)
+			return (EBUSY);
 		pause("kwpark", 1);
 	}
+}
+
+/* Resume everything and report how the cycle went. */
+static void
+park_cycle_end(void)
+{
+	char *name, *others;
+	u_int users, kthreads;
+	int error;
+
+	error = park_cyc.error;
+	atomic_store_rel_int(&wasm_park_kthreads, 0);
 	atomic_store_rel_int(&wasm_park_users, 0);
-	users = park_unpark_users();
-	if (error != 0)
-		printf("kwparkd: a cycle failed: %s did not park\n", blocker);
+	park_unpark(&users, &kthreads);
+	if (error != 0) {
+		printf("kwparkd: a cycle failed: %s did not park\n",
+		    park_cyc.blocker);
+		others = park_cyc.others;
+		while ((name = strsep(&others, "\n")) != NULL)
+			if (*name != '\0')
+				printf("kwparkd: nor did %s\n", name);
+	}
 
 	mtx_lock(&park_mtx);
 	park_result = error;
 	park_users = users;
-	park_usecs = (sbinuptime() - start) / SBT_1US;
-	strlcpy(park_blocker, error != 0 ? blocker : "-",
+	park_kthreads = kthreads;
+	if (error == 0 && park_cyc.kernel)
+		park_points++;
+	park_usecs = (sbinuptime() - park_cyc.start) / SBT_1US;
+	strlcpy(park_blocker, error != 0 ? park_cyc.blocker : "-",
 	    sizeof(park_blocker));
-	atomic_store_rel_int(&park_done, req);
+	atomic_store_rel_int(&park_done, park_cyc.req);
 	mtx_unlock(&park_mtx);
 }
 
+static void	kwparkd_loop(void *arg);
+
+/* kwparkd's continuation once the idle thread has checked the point. */
 static void
-kwparkd(void)
+park_resume_kwparkd(void *arg __unused)
+{
+	park_cycle_end();
+	kwparkd_loop(NULL);
+}
+
+/*
+ * The idle thread, kwparkd being parked (wasm_park_point set): check that
+ * no thread but this one has PCB_STARTED, and wake kwparkd. It walks the
+ * lists of processes and threads without their locks. kwparkd counted
+ * every other thread parked under their locks before it parked itself,
+ * and with one CPU, interrupts taken only at poll points and none in
+ * this spinlock section, nothing that runs meanwhile can be in the
+ * middle of changing a list.
+ */
+void
+wasm_park_idle(void)
+{
+	struct proc *p;
+	struct thread *td;
+
+	FOREACH_PROC_IN_SYSTEM(p) {
+		FOREACH_THREAD_IN_PROC(p, td) {
+			if (td == curthread ||
+			    (td->td_pcb->pcb_flags & PCB_STARTED) == 0)
+				continue;
+			thread_lock(td);
+			park_name(td, park_cyc.blocker,
+			    sizeof(park_cyc.blocker));
+			thread_unlock(td);
+			park_cyc.error = EBUSY;
+			goto found;
+		}
+	}
+found:
+	atomic_store_rel_int(&wasm_park_point, 0);
+	td = kwparkd_td;
+	thread_lock(td);
+	KASSERT(td->td_md.md_parked && TD_AWAITING_INTR(td),
+	    ("wasm_park_idle: kwparkd not parked"));
+	td->td_md.md_parked = 0;
+	TD_CLR_IWAIT(td);
+	sched_wakeup(td, SRQ_BORING);
+}
+
+/*
+ * One park-and-resume cycle, to end request req. A cycle that reaches the
+ * consistent point does not return: kwparkd parks, and the idle thread's
+ * check restarts it in park_resume_kwparkd(), which ends the cycle.
+ */
+static void
+park_cycle(u_int req)
+{
+	struct thread *td;
+
+	park_cyc.req = req;
+	park_cyc.start = sbinuptime();
+	park_cyc.kernel = park_kernel;
+	park_cyc.others[0] = '\0';
+	atomic_store_rel_int(&wasm_park_users, 1);
+	park_cyc.error = park_wait(park_kick_users);
+	if (park_cyc.error == 0 && park_cyc.kernel) {
+		atomic_store_rel_int(&wasm_park_kthreads, 1);
+		park_cyc.error = park_wait(park_kick_kthreads);
+		if (park_cyc.error == 0) {
+			td = curthread;
+			thread_lock(td);
+			atomic_store_rel_int(&wasm_park_point, 1);
+			park_thread(td, NULL, park_resume_kwparkd, NULL);
+		}
+	}
+	park_cycle_end();
+}
+
+static void
+kwparkd_loop(void *arg __unused)
 {
 	u_int req;
 
-	thread_lock(curthread);
-	sched_prio(curthread, PRI_MIN_KERN);
-	thread_unlock(curthread);
 	for (;;) {
 		mtx_lock(&park_mtx);
 		while (park_done == park_req)
@@ -364,6 +610,16 @@ kwparkd(void)
 	}
 }
 
+static void
+kwparkd(void)
+{
+	kwparkd_td = curthread;
+	thread_lock(curthread);
+	sched_prio(curthread, PRI_MIN_KERN);
+	thread_unlock(curthread);
+	kwparkd_loop(NULL);
+}
+
 static struct proc *kwparkd_proc;
 static struct kproc_desc kwparkd_kp = {
 	"kwparkd",
@@ -373,7 +629,7 @@ static struct kproc_desc kwparkd_kp = {
 SYSINIT(kwparkd, SI_SUB_KTHREAD_IDLE, SI_ORDER_ANY, kproc_start, &kwparkd_kp);
 
 static SYSCTL_NODE(_machdep, OID_AUTO, park, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
-    "Park-and-resume cycles of user threads");
+    "Park-and-resume cycles");
 
 /* Reads the number of cycles requested; a write requests one more. */
 static int
@@ -423,6 +679,12 @@ SYSCTL_INT(_machdep_park, OID_AUTO, result, CTLFLAG_RD, &park_result, 0,
     "Result of the last cycle: 0, or EBUSY if a thread did not park");
 SYSCTL_UINT(_machdep_park, OID_AUTO, users, CTLFLAG_RD, &park_users, 0,
     "User threads the last cycle parked");
+SYSCTL_INT(_machdep_park, OID_AUTO, kernel, CTLFLAG_RW, &park_kernel, 0,
+    "Cycles park the kernel threads too and reach the consistent point");
+SYSCTL_UINT(_machdep_park, OID_AUTO, kthreads, CTLFLAG_RD, &park_kthreads, 0,
+    "Kernel threads the last cycle parked");
+SYSCTL_UINT(_machdep_park, OID_AUTO, points, CTLFLAG_RD, &park_points, 0,
+    "Cycles that reached the consistent point");
 SYSCTL_UINT(_machdep_park, OID_AUTO, usecs, CTLFLAG_RD, &park_usecs, 0,
     "Time of the last cycle, in microseconds");
 SYSCTL_UINT(_machdep_park, OID_AUTO, parked, CTLFLAG_RD, &park_parked, 0,

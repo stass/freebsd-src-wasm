@@ -211,6 +211,9 @@ void
 cpu_idle(int busy)
 {
 	spinlock_enter();
+	/* A park cycle waits for this thread to check its point (park.c). */
+	if (__predict_false(atomic_load_int(&wasm_park_point) != 0))
+		wasm_park_idle();
 	if (!busy)
 		cpu_idleclock();
 	if (!sched_runnable())

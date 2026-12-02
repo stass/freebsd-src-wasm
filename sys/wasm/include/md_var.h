@@ -33,6 +33,8 @@ void	wasm_user_mode(struct thread *td) __dead2;
 
 /* park.c: park-and-resume cycles. */
 extern u_int wasm_park_users;
+extern u_int wasm_park_point;
+void	wasm_park_idle(void);
 void	wasm_park_user(struct thread *td);
 void	wasm_park_syscall(struct thread *td, struct trapframe *tf);
 void	wasm_park_erestart(struct thread *td, struct trapframe *tf);
