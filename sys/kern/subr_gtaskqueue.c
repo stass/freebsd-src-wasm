@@ -539,10 +539,9 @@ gtaskqueue_run_callback(struct gtaskqueue *tq,
 static void
 gtaskqueue_thread_run(void *arg)
 {
-	struct gtaskqueue **tqp, *tq;
+	struct gtaskqueue *tq;
 
-	tqp = arg;
-	tq = *tqp;
+	tq = arg;
 	TQ_LOCK(tq);
 	while ((tq->tq_flags & TQ_FLAGS_ACTIVE) != 0) {
 		/* XXX ? */
@@ -554,12 +553,7 @@ gtaskqueue_thread_run(void *arg)
 		 */
 		if ((tq->tq_flags & TQ_FLAGS_ACTIVE) == 0)
 			break;
-		if (KPARK_PENDING()) {
-			TQ_UNLOCK(tq);
-			KPARK_POINT(gtaskqueue_thread_run, arg);
-			TQ_LOCK(tq);
-			continue;
-		}
+		KPARK_MSLEEP(tq, &tq->tq_mutex, gtaskqueue_thread_run, tq);
 		TQ_SLEEP(tq, tq, "-");
 	}
 	gtaskqueue_run_locked(tq);
@@ -587,7 +581,7 @@ gtaskqueue_thread_loop(void *arg)
 	tqp = arg;
 	tq = *tqp;
 	gtaskqueue_run_callback(tq, TASKQUEUE_CALLBACK_TYPE_INIT);
-	gtaskqueue_thread_run(arg);
+	gtaskqueue_thread_run(tq);
 }
 
 static void

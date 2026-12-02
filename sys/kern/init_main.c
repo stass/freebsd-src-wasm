@@ -358,7 +358,8 @@ static void
 mi_startup_sleep(void *arg __unused)
 {
 	for (;;) {
-		KPARK_POINT(mi_startup_sleep, NULL);
+		KPARK_TSLEEP(__builtin_frame_address(0), mi_startup_sleep,
+		    NULL);
 		tsleep(__builtin_frame_address(0), PNOLOCK, "-", 0);
 	}
 }

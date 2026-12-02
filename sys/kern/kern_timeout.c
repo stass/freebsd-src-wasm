@@ -870,7 +870,7 @@ softclock_thread(void *arg)
 			thread_lock(td);
 			thread_lock_set(td, (struct mtx *)&cc->cc_lock);
 			/* Park instead, while a machine snapshot asks. */
-			KPARK_POINT_LOCKED(softclock_thread, arg);
+			KPARK_IWAIT(softclock_thread, arg);
 			TD_SET_IWAIT(td);
 			mi_switch(SW_VOL | SWT_IWAIT);
 

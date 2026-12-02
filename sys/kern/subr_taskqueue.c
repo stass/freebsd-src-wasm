@@ -861,10 +861,9 @@ taskqueue_run_callback(struct taskqueue *tq,
 static void
 taskqueue_thread_run(void *arg)
 {
-	struct taskqueue **tqp, *tq;
+	struct taskqueue *tq;
 
-	tqp = arg;
-	tq = *tqp;
+	tq = arg;
 	TQ_LOCK(tq);
 	while ((tq->tq_flags & TQ_FLAGS_ACTIVE) != 0) {
 		/* XXX ? */
@@ -876,12 +875,7 @@ taskqueue_thread_run(void *arg)
 		 */
 		if ((tq->tq_flags & TQ_FLAGS_ACTIVE) == 0)
 			break;
-		if (KPARK_PENDING()) {
-			TQ_UNLOCK(tq);
-			KPARK_POINT(taskqueue_thread_run, arg);
-			TQ_LOCK(tq);
-			continue;
-		}
+		KPARK_MSLEEP(tq, &tq->tq_mutex, taskqueue_thread_run, tq);
 		TQ_SLEEP(tq, tq, "-");
 	}
 	taskqueue_run_locked(tq);
@@ -909,7 +903,7 @@ taskqueue_thread_loop(void *arg)
 	tqp = arg;
 	tq = *tqp;
 	taskqueue_run_callback(tq, TASKQUEUE_CALLBACK_TYPE_INIT);
-	taskqueue_thread_run(arg);
+	taskqueue_thread_run(tq);
 }
 
 void
