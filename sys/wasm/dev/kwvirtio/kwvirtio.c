@@ -33,13 +33,16 @@
  * features, each queue's rings and position), so a restored kernel goes
  * on with its queues as they were; the drivers drop what the old host
  * held on the wasm_restore event. The snapshot point waits until no queue
- * has a buffer in flight (kwvirtio_busy()), as it waits for kwblk.
+ * has a buffer in flight (kwvirtio_busy()), as it waits for kwblk. A host
+ * that restores a snapshot without the device, or without a feature the
+ * driver negotiated, leaves it gone (kwvirtio_restored()).
  */
 
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/bus.h>
 #include <sys/endian.h>
+#include <sys/eventhandler.h>
 #include <sys/kernel.h>
 #include <sys/malloc.h>
 #include <sys/module.h>
@@ -52,6 +55,8 @@
 #include <dev/virtio/virtio.h>
 #include <dev/virtio/virtio_config.h>
 #include <dev/virtio/virtqueue.h>
+
+#include <wasm/dev/kwvirtio/kwvirtio.h>
 
 #include "virtio_bus_if.h"
 #include "virtio_if.h"
@@ -118,6 +123,7 @@ struct kwvirtio_softc {
 	uint32_t		 devid;		/* the virtio device ID */
 	uint64_t		 features;	/* negotiated */
 	uint8_t			 status;
+	bool			 gone;		/* see kwvirtio_gone() */
 	int			 nvqs;
 	struct kwvirtio_vq	*vqs;
 };
@@ -153,9 +159,9 @@ kwvirtio_free_virtqueues(struct kwvirtio_softc *sc)
 
 /*
  * Whether a buffer is in flight on any queue (or answered and not taken
- * yet). The snapshot point waits until none is (park.c): the host refuses
- * a snapshot while it owes an answer. It runs at the point, where nothing
- * else runs.
+ * yet) of a device that is not gone. The snapshot point waits until none
+ * is (park.c): the host refuses a snapshot while it owes an answer. It
+ * runs at the point, where nothing else runs.
  */
 static bool
 kwvirtio_busy(void)
@@ -164,13 +170,64 @@ kwvirtio_busy(void)
 	int i, idx;
 
 	for (i = 0; i < KWVIRTIO_MAX_DEVS; i++) {
-		if ((sc = kwvirtio_softcs[i]) == NULL)
+		if ((sc = kwvirtio_softcs[i]) == NULL || sc->gone)
 			continue;
 		for (idx = 0; idx < sc->nvqs; idx++)
 			if (!virtqueue_empty(sc->vqs[idx].vq))
 				return (true);
 	}
 	return (false);
+}
+
+/*
+ * The wasm_restore event, before the drivers' handlers, where nothing else
+ * runs: the host may be another one. A device it does not have, or has
+ * without a feature the driver negotiated, is gone: the host's device is
+ * reset (it drops the queues and writes them no more), notifications stop
+ * and the busy rule skips it. No buffer is in flight (the snapshot point
+ * waits for that), so the driver has nothing to take back.
+ */
+static void
+kwvirtio_restored(void *arg __unused)
+{
+	struct kwvirtio_softc *sc;
+	uint64_t lack;
+	int i, id;
+
+	for (i = 0; i < KWVIRTIO_MAX_DEVS; i++) {
+		if ((sc = kwvirtio_softcs[i]) == NULL || sc->gone)
+			continue;
+		id = wasm_driver_virtio_init(sc->index);
+		lack = 0;
+		if (id == sc->devid) {
+			lack = sc->features &
+			    ~wasm_driver_virtio_features(sc->index);
+			if (lack == 0)
+				continue;
+		}
+		if (id <= 0)
+			device_printf(sc->dev,
+			    "gone after the restore: the host has no device\n");
+		else if (id != sc->devid)
+			device_printf(sc->dev,
+			    "gone after the restore: the host has device %d\n",
+			    id);
+		else
+			device_printf(sc->dev, "gone after the restore: "
+			    "the host lacks features %#jx\n", (uintmax_t)lack);
+		sc->gone = true;
+		kwvirtio_reset(sc);
+	}
+}
+
+/* Set only where nothing else runs (kwvirtio_restored()), so unlocked. */
+bool
+kwvirtio_gone(device_t child)
+{
+	struct kwvirtio_softc *sc;
+
+	sc = device_get_softc(device_get_parent(child));
+	return (sc->gone);
 }
 
 /* The task of WASM_IRQ_VIRTIO: each device's config change and queues. */
@@ -183,7 +240,7 @@ kwvirtio_intr_task(void *arg __unused, int pending __unused)
 
 	bus_topo_lock();
 	for (i = 0; i < KWVIRTIO_MAX_DEVS; i++) {
-		if ((sc = kwvirtio_softcs[i]) == NULL)
+		if ((sc = kwvirtio_softcs[i]) == NULL || sc->gone)
 			continue;
 		status = wasm_driver_virtio_interrupt(sc->index);
 		if ((status & KWVIRTIO_INT_CONFIG) != 0 && sc->child != NULL &&
@@ -231,7 +288,8 @@ kwvirtio_probe_and_attach_child(struct kwvirtio_softc *sc)
 	device_t child;
 
 	child = sc->child;
-	if (child == NULL || device_get_state(child) != DS_NOTPRESENT)
+	if (sc->gone || child == NULL ||
+	    device_get_state(child) != DS_NOTPRESENT)
 		return;
 	if (device_probe(child) != 0)
 		return;
@@ -506,7 +564,8 @@ kwvirtio_notify_vq(device_t dev, uint16_t queue, bus_size_t offset __unused)
 	struct kwvirtio_softc *sc;
 
 	sc = device_get_softc(dev);
-	wasm_driver_virtio_notify(sc->index, queue);
+	if (!sc->gone)
+		wasm_driver_virtio_notify(sc->index, queue);
 }
 
 static void
@@ -599,6 +658,8 @@ kwvirtio_modevent(module_t mod __unused, int type, void *data __unused)
 		    NULL);
 		kwvirtio_have_intr = error == 0;
 		wasm_virtio_busy = kwvirtio_busy;
+		EVENTHANDLER_REGISTER(wasm_restore, kwvirtio_restored, NULL,
+		    EVENTHANDLER_PRI_FIRST);
 		return (error);
 	case MOD_QUIESCE:
 	case MOD_UNLOAD:

@@ -25,7 +25,9 @@
  *
  * After a restore of a snapshot (the wasm_restore event) the host may be
  * another one: the driver drops the capset information and reads
- * num_capsets again.
+ * num_capsets again. If the host lacks the device or its VIRGL
+ * (kwvirtio_gone()), the driver says so once and fails every command with
+ * ENXIO from then on.
  */
 
 #include <sys/param.h>
@@ -49,6 +51,8 @@
 #include <dev/virtio/virtio_ids.h>
 #include <dev/virtio/virtqueue.h>
 #include <dev/virtio/gpu/virtio_gpu.h>
+
+#include <wasm/dev/kwvirtio/kwvirtio.h>
 
 #include "virtio_if.h"
 
@@ -89,6 +93,7 @@ struct kwgpu_softc {
 	device_t		 dev;
 	struct mtx		 mtx;
 	struct virtqueue	*ctrlq;
+	bool			 said_gone;		/* (m) */
 	uint32_t		 num_capsets;		/* (m) */
 	u_int			 ncapinfo;		/* (m) valid capinfo */
 	struct kwgpu_capinfo	 capinfo[KWGPU_MAX_CAPSETS]; /* (m) */
@@ -172,7 +177,9 @@ kwgpu_submit(struct kwgpu_softc *sc, struct kwgpu_req *req, int timo)
 	sg.sg_nseg = nitems(segs);
 
 	mtx_lock(&sc->mtx);
-	error = virtqueue_enqueue(sc->ctrlq, req, &sg, 1, 1);
+	/* After kwvirtio_restored() decided, nothing goes on the queue. */
+	error = kwvirtio_gone(sc->dev) ? ENXIO :
+	    virtqueue_enqueue(sc->ctrlq, req, &sg, 1, 1);
 	if (error != 0) {
 		mtx_unlock(&sc->mtx);
 		goto out;
@@ -252,17 +259,32 @@ kwgpu_num_capsets(device_t dev)
 }
 
 /*
- * The wasm_restore event: the host may be another one, with other
- * capsets, or none. Nothing else is held (no command is in flight at a
- * snapshot point, kwvirtio_busy()).
+ * The wasm_restore event, after kwvirtio's: the host may be another one,
+ * with other capsets, or without the device. Nothing else is held (no
+ * command is in flight at a snapshot point, kwvirtio_busy()).
  */
 static void
 kwgpu_restored(void *arg)
 {
 	struct kwgpu_softc *sc;
 	uint32_t n;
+	bool report;
 
 	sc = arg;
+	if (kwvirtio_gone(sc->dev)) {
+		mtx_lock(&sc->mtx);
+		report = !sc->said_gone;
+		KASSERT(!report || virtqueue_empty(sc->ctrlq),
+		    ("%s: a command in flight at a restore", __func__));
+		sc->said_gone = true;
+		sc->num_capsets = 0;
+		sc->ncapinfo = 0;
+		mtx_unlock(&sc->mtx);
+		if (report)
+			device_printf(sc->dev,
+			    "the device is gone; commands fail with ENXIO\n");
+		return;
+	}
 	n = kwgpu_num_capsets(sc->dev);
 	mtx_lock(&sc->mtx);
 	sc->num_capsets = n;
