@@ -34,6 +34,7 @@
 #include <sys/taskqueue.h>
 #include <sys/time.h>
 #include <sys/timetc.h>
+#include <sys/vdso.h>
 
 #include <dev/random/randomdev.h>
 
@@ -224,8 +225,15 @@ SYSINIT(wasm_snapshot_random, SI_SUB_RANDOM, SI_ORDER_FOURTH,
  * (an event's most): Fortuna's pool 0 then holds enough for a reseed
  * (fs_minpoolsize, 64), which the next read does. Then rekey the kernel's
  * arc4random(9) from it. Without the host's randomness, every restore of
- * a snapshot would go on with the generators' state in it.
+ * a snapshot would go on with the generators' state in it. Last, step the
+ * seed generation word in the shared page, so that libc's arc4random(3)
+ * in each process of the snapshot rekeys from getrandom(2) before its
+ * next draw. The count is the snapshot's: each restore of it steps it
+ * from the same value, which is enough, since a process compares it only
+ * with the value it saw last.
  */
+static uint64_t snapshot_seed_gen;
+
 static void
 snapshot_reseed(void)
 {
@@ -238,6 +246,7 @@ snapshot_reseed(void)
 		random_harvest_direct(buf + i, 8, RANDOM_PURE_VMGENID);
 	explicit_bzero(buf, sizeof(buf));
 	arc4rand(NULL, 0, 1);
+	fxrng_push_seed_generation(++snapshot_seed_gen);
 }
 
 /*
@@ -245,7 +254,9 @@ snapshot_reseed(void)
  * the wall clock to the host's: the monotonic clock went on from the
  * point, but the machine was held there (snapshot() with commit or hold)
  * or, restored, the host's realtime has moved on. After a restore, reseed
- * the random generators and let the drivers drop what the old host held.
+ * the random generators, let the subsystems draw again the secrets they
+ * drew once (vm_generation: every restore of a snapshot would share them)
+ * and let the drivers drop what the old host held.
  */
 void
 wasm_snapshot_after(bool restored)
@@ -260,8 +271,10 @@ wasm_snapshot_after(bool restored)
 	ts.tv_sec = ns / 1000000000;
 	ts.tv_nsec = ns % 1000000000;
 	tc_setclock(&ts);
-	if (restored)
+	if (restored) {
+		EVENTHANDLER_INVOKE(vm_generation);
 		EVENTHANDLER_INVOKE(wasm_restore);
+	}
 }
 
 /*
