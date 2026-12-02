@@ -32,12 +32,42 @@
  * its error in the return value) turns it into EINTR. On other
  * architectures the hooks do nothing.
  */
+
+/*
+ * Kernel threads park at a park point, one in each loop, where the thread
+ * holds no lock and nothing on its stack is linked anywhere. A cycle wakes
+ * a sleeping kernel thread without cause, or ends the wait of an interrupt
+ * thread; its loop finds no work and comes round to the point, where it
+ * would otherwise sleep:
+ *
+ *	if (KPARK_PENDING()) {
+ *		<drop the loop's lock>;
+ *		KPARK_POINT(fn, arg);
+ *		<take it again>;
+ *		continue;
+ *	}
+ *	...sleep...
+ *
+ * A parked thread does not return from KPARK_POINT(): after the cycle it
+ * starts afresh in fn(arg), which enters the loop again, so a loop local
+ * that carries state from one round to the next is lost. When no cycle
+ * runs, KPARK_POINT() returns at once. A thread that idles as an
+ * interrupt thread does (TD_SET_IWAIT) parks instead with
+ * KPARK_POINT_LOCKED(), under the thread lock it would set IWAIT under,
+ * so that no wakeup is lost between its test for work and its park;
+ * whoever ends its idle wait may also wake it from its park, and it then
+ * starts afresh, finds its work and parks again. On other architectures
+ * KPARK_PENDING() is false and the points are empty.
+ */
 #ifdef __wasm__
 #include <machine/kpark.h>
 #else
 #define	KPARK_DEADLINE(td, sbtp)	do { (void)(td); (void)(sbtp); } while (0)
 #define	KPARK_RESTART(td)		((void)(td), false)
 #define	KPARK_RESTARTED(td)		((void)(td), false)
+#define	KPARK_PENDING()			false
+#define	KPARK_POINT(fn, arg)		do { (void)(fn); (void)(arg); } while (0)
+#define	KPARK_POINT_LOCKED(fn, arg)	KPARK_POINT(fn, arg)
 #endif
 #endif /* _KERNEL */
 
