@@ -158,6 +158,8 @@ static u_int park_resumed;		/* (a) threads resumed */
 
 /* kwblk: a request is in flight or waits; NULL without kwblk. */
 bool (*wasm_block_busy)(void);
+/* kwvirtio: a queue has a buffer in flight; NULL without kwvirtio. */
+bool (*wasm_virtio_busy)(void);
 
 /* The continuation of a parked user thread: wasm_user_mode() follows. */
 static void
@@ -692,8 +694,8 @@ wasm_park_point_leave(bool restored)
 /*
  * The idle thread, kwparkd being parked (wasm_park_point set), in a spin
  * section of its own (cpu_idle()): the point is consistent when no thread
- * but this one has PCB_STARTED, kwblk has no request in flight and no
- * device interrupt is pending. Until then, or PARK_TIMEOUT, return true:
+ * but this one has PCB_STARTED, kwblk and kwvirtio have no request in
+ * flight and no device interrupt is pending. Until then, or PARK_TIMEOUT, return true:
  * the idle loop runs what comes (a completion, a thread it wakes; each
  * parks again) and looks again within WASM_PARK_POINT_POLL_NS. At the point,
  * take the snapshot if the cycle is one; then, or at the timeout, wake
@@ -730,6 +732,11 @@ found:
 	irqs = wasm_host_irqs & PARK_DEVICE_IRQS;
 	if (!busy && wasm_block_busy != NULL && wasm_block_busy()) {
 		strlcpy(park_cyc.blocker, "kwblk:in flight",
+		    sizeof(park_cyc.blocker));
+		busy = true;
+	} else if (!busy && wasm_virtio_busy != NULL &&
+	    wasm_virtio_busy()) {
+		strlcpy(park_cyc.blocker, "kwvirtio:in flight",
 		    sizeof(park_cyc.blocker));
 		busy = true;
 	} else if (!busy && irqs != 0) {

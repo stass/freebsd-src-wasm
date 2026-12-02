@@ -80,6 +80,8 @@ void	wasm_snapshot_after(bool restored);
 
 /* park.c, set by kwblk: whether a request is in flight or waits. */
 extern bool (*wasm_block_busy)(void);
+/* park.c, set by kwvirtio: whether a queue has a buffer in flight. */
+extern bool (*wasm_virtio_busy)(void);
 
 #ifdef _SYS_EVENTHANDLER_H_
 /* After a restore: what the old host held (vsock connections) is gone. */
