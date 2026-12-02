@@ -42,6 +42,7 @@
 #include <sys/callout.h>
 #include <sys/domain.h>
 #include <sys/endian.h>
+#include <sys/eventhandler.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
@@ -73,6 +74,9 @@ int	wasm_driver_vsock_rx_len(void)
 /* Dequeues the next packet, copying at most max bytes to buf (NULL: drop). */
 int	wasm_driver_vsock_recv(void *buf, uint32_t max)
 	    __unkernel_import(wasm_driver_vsock_recv);
+/* After a restore: > 0 if the new host took the connection over. */
+int	wasm_driver_vsock_keep(uint32_t guest_port, uint32_t host_port)
+	    __unkernel_import(wasm_driver_vsock_keep);
 
 #define	KWVSOCK_HOST_CID	VMADDR_CID_HOST
 #define	KWVSOCK_GUEST_CID	3
@@ -1168,6 +1172,30 @@ kwvsock_abort(struct socket *so)
 	kwvsock_unlock();
 }
 
+/*
+ * After a restore of a snapshot (a wasm_restore event, before any user
+ * thread runs): the connections were the old host's. Reset each one the
+ * new host did not take over, with ECONNRESET and without a packet, since
+ * the new host does not know it; kwtty keeps a detachable session through
+ * the reset for an attach. Listeners stay. A queued packet of a reset
+ * connection still goes to the new host, which answers it with a RST.
+ */
+static void
+kwvsock_restored(void *arg __unused)
+{
+	struct kwvsock_pcb *pcb, *next;
+
+	mtx_lock(&kwvsock_mtx);
+	LIST_FOREACH_SAFE(pcb, &kwvsock_pcbs, link, next) {
+		if (kwvsock_has_conn(pcb) &&
+		    wasm_driver_vsock_keep(pcb->lport, pcb->rport) <= 0)
+			kwvsock_end(pcb, ECONNRESET);
+	}
+	kwvsock_unlock();
+	/* Send what waits in the queue: no interrupt of the old host comes. */
+	taskqueue_enqueue(kwvsock_tq, &kwvsock_task);
+}
+
 /* The host has a vsock device: set up. Otherwise there is no AF_VSOCK. */
 static int
 kwvsock_dom_probe(void)
@@ -1187,6 +1215,8 @@ kwvsock_dom_probe(void)
 		free(kwvsock_rxbuf, M_KWVSOCK);
 		return (ENXIO);
 	}
+	EVENTHANDLER_REGISTER(wasm_restore, kwvsock_restored, NULL,
+	    EVENTHANDLER_PRI_ANY);
 	/* Take what the host queued before the interrupt had a handler. */
 	taskqueue_enqueue(kwvsock_tq, &kwvsock_task);
 	return (0);
