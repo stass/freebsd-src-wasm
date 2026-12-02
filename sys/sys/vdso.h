@@ -92,9 +92,7 @@ struct vdso_sv_tk {
 	uint32_t	sv_timekeep_gen;
 };
 
-#ifdef RANDOM_FENESTRASX
 void fxrng_push_seed_generation(uint64_t gen);
-#endif
 void timekeep_push_vdso(void);
 
 uint32_t tc_fill_vdso_timehands(struct vdso_timehands *vdso_th);

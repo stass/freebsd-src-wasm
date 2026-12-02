@@ -59,13 +59,18 @@ static vm_object_t shared_page_obj;
 static int shared_page_free;
 char *shared_page_mapping;
 
-#ifdef RANDOM_FENESTRASX
+/*
+ * The random(4) seed generation word (AT_FXRNG): libc's arc4random(3)
+ * rekeys from getrandom(2) when it changes.  FenestrasX pushes its root
+ * generation; with Fortuna, a machine restored from a snapshot pushes one
+ * (fxrng_push_seed_generation()), so that the processes in the snapshot
+ * do not all go on with its generator state.
+ */
 static struct vdso_fxrng_generation *fxrng_shpage_mapping;
 
 static bool fxrng_enabled = true;
 SYSCTL_BOOL(_debug, OID_AUTO, fxrng_vdso_enable, CTLFLAG_RWTUN, &fxrng_enabled,
     0, "Enable FXRNG VDSO");
-#endif
 
 void
 shared_page_write(int base, int size, const void *data)
@@ -267,7 +272,6 @@ alloc_sv_tk_compat32(void)
 }
 #endif
 
-#ifdef RANDOM_FENESTRASX
 void
 fxrng_push_seed_generation(uint64_t gen)
 {
@@ -301,7 +305,6 @@ alloc_sv_fxrng_generation(void)
 		.fx_vdso_version = VDSO_FXRNG_VER_CURR,
 	};
 }
-#endif /* RANDOM_FENESTRASX */
 
 void
 exec_sysvec_init(void *param)
@@ -361,7 +364,6 @@ exec_sysvec_init(void *param)
 		}
 #endif
 	}
-#ifdef RANDOM_FENESTRASX
 	if ((flags & (SV_ABI_MASK | SV_RNG_SEED_VER)) ==
 	    (SV_ABI_FREEBSD | SV_RNG_SEED_VER)) {
 		/*
@@ -373,7 +375,6 @@ exec_sysvec_init(void *param)
 		sv->sv_fxrng_gen_offset =
 		    (char *)fxrng_shpage_mapping - shared_page_mapping;
 	}
-#endif
 }
 
 void

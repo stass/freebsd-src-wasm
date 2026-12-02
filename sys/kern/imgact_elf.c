@@ -1529,12 +1529,10 @@ __elfN(freebsd_copyout_auxargs)(struct image_params *imgp, uintptr_t base)
 	AUXARGS_ENTRY(pos, AT_ENVC, imgp->args->envc);
 	AUXARGS_ENTRY_PTR(pos, AT_ENVV, imgp->envv);
 	AUXARGS_ENTRY_PTR(pos, AT_PS_STRINGS, imgp->ps_strings);
-#ifdef RANDOM_FENESTRASX
 	if ((imgp->sysent->sv_flags & SV_RNG_SEED_VER) != 0) {
 		AUXARGS_ENTRY(pos, AT_FXRNG,
 		    vmspace->vm_shp_base + imgp->sysent->sv_fxrng_gen_offset);
 	}
-#endif
 	if ((imgp->sysent->sv_flags & SV_DSO_SIG) != 0 && __elfN(vdso) != 0) {
 		AUXARGS_ENTRY(pos, AT_KPRELOAD,
 		    vmspace->vm_shp_base + imgp->sysent->sv_vdso_offset);
