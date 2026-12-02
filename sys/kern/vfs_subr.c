@@ -60,6 +60,7 @@
 #include <sys/jail.h>
 #include <sys/kdb.h>
 #include <sys/kernel.h>
+#include <sys/kpark.h>
 #include <sys/kthread.h>
 #include <sys/ktr.h>
 #include <sys/limits.h>
@@ -280,6 +281,8 @@ static struct synclist *syncer_workitem_pending;
  */
 static struct mtx sync_mtx;
 static struct cv sync_wakeup;
+/* The syncer's time of its last round; only the syncer touches it. */
+static long sync_starttime;
 
 #define SYNCER_MAXDELAY		32
 static int syncer_maxdelay = SYNCER_MAXDELAY;	/* maximum delay time */
@@ -1678,6 +1681,8 @@ vnlru_kick_cond(void)
 	mtx_unlock(&vnode_list_mtx);
 }
 
+static void vnlru_proc_loop(void *arg);
+
 static void
 vnlru_proc_sleep(void)
 {
@@ -1686,6 +1691,7 @@ vnlru_proc_sleep(void)
 		vnlruproc_sig = 0;
 		wakeup(&vnlruproc_sig);
 	}
+	KPARK_MSLEEP(vnlruproc, &vnode_list_mtx, vnlru_proc_loop, NULL);
 	msleep(vnlruproc, &vnode_list_mtx, PVFS|PDROP, "vlruwt", hz);
 }
 
@@ -1790,13 +1796,27 @@ SYSCTL_ULONG(_vfs_vnode_vnlru, OID_AUTO, uma_reclaim_calls, CTLFLAG_RD | CTLFLAG
 static void
 vnlru_proc(void)
 {
+
+	EVENTHANDLER_REGISTER(shutdown_pre_sync, kproc_shutdown, vnlruproc,
+	    SHUTDOWN_PRI_FIRST);
+	vnlru_proc_loop(NULL);
+}
+
+/*
+ * The daemon's loop. A park for a machine snapshot, in vnlru_proc_sleep()
+ * or in the back-off after a round that freed nothing, restarts it with
+ * force 0, which it has there, but loses want_reread: its next round
+ * reclaims once the space for new vnodes is under vlowat, rather than
+ * under vhiwat. The back-off sleeps on the point's channel, so it has a
+ * point of its own: a kick would end it otherwise.
+ */
+static void
+vnlru_proc_loop(void *arg __unused)
+{
 	u_long rnumvnodes, target;
 	unsigned long onumvnodes;
 	int done, force, trigger, usevnodes;
 	bool reclaim_nc_src, want_reread;
-
-	EVENTHANDLER_REGISTER(shutdown_pre_sync, kproc_shutdown, vnlruproc,
-	    SHUTDOWN_PRI_FIRST);
 
 	force = 0;
 	want_reread = false;
@@ -1894,6 +1914,7 @@ vnlru_proc(void)
 			want_reread = true;
 			force = 0;
 			vnlru_nowhere++;
+			KPARK_TSLEEP(vnlruproc, vnlru_proc_loop, NULL);
 			tsleep(vnlruproc, PPAUSE, "vlrup", hz * 3);
 		} else {
 			want_reread = true;
@@ -2976,6 +2997,8 @@ SYSCTL_PROC(_vfs, OID_AUTO, worklist_len,
 
 static struct proc *updateproc;
 static void sched_sync(void);
+static void sched_sync_loop(void);
+static void sched_sync_restart(void *arg);
 static struct kproc_desc up_kp = {
 	"syncer",
 	sched_sync,
@@ -3040,26 +3063,58 @@ static int first_printf = 1;
 static void
 sched_sync(void)
 {
-	struct synclist *next, *slp;
-	struct bufobj *bo;
-	long starttime;
 	struct thread *td = curthread;
-	int last_work_seen;
-	int net_worklist_len;
-	int syncer_final_iter;
-	int error;
 
-	last_work_seen = 0;
-	syncer_final_iter = 0;
 	syncer_state = SYNCER_RUNNING;
-	starttime = time_uptime;
+	sync_starttime = time_uptime;
 	td->td_pflags |= TDP_NORUNNINGBUF;
 
 	EVENTHANDLER_REGISTER(shutdown_pre_sync, syncer_shutdown, td->td_proc,
 	    SHUTDOWN_PRI_LAST);
 
 	mtx_lock(&sync_mtx);
+	sched_sync_loop();
+}
+
+/*
+ * Where a park for a machine snapshot restarts the syncer. Unless asked to
+ * rush or to shut down, it waits out the second of its last round, as it
+ * would have, so that a cycle does not turn the wheel a slot early.
+ */
+static void
+sched_sync_restart(void *arg __unused)
+{
+
+	mtx_lock(&sync_mtx);
+	if (syncer_state == SYNCER_RUNNING && rushjob == 0 &&
+	    time_uptime == sync_starttime)
+		cv_timedwait(&sync_wakeup, &sync_mtx, hz);
+	sched_sync_loop();
+}
+
+/*
+ * The syncer's rounds, entered with sync_mtx held. It parks for a machine
+ * snapshot at the head of a round, before it turns the wheel, and only
+ * while running: a park restarts it with the shutdown state of a running
+ * syncer (syncer_final_iter 0, last_work_seen the current slot).
+ */
+static void
+sched_sync_loop(void)
+{
+	struct synclist *next, *slp;
+	struct bufobj *bo;
+	struct thread *td = curthread;
+	int last_work_seen;
+	int net_worklist_len;
+	int syncer_final_iter;
+	int error;
+
+	last_work_seen = syncer_delayno;
+	syncer_final_iter = 0;
 	for (;;) {
+		if (syncer_state == SYNCER_RUNNING)
+			KPARK_CV_WAIT(&sync_wakeup, &sync_mtx,
+			    sched_sync_restart, NULL);
 		if (syncer_state == SYNCER_FINAL_DELAY &&
 		    syncer_final_iter == 0) {
 			mtx_unlock(&sync_mtx);
@@ -3068,14 +3123,14 @@ sched_sync(void)
 		}
 		net_worklist_len = syncer_worklist_len - sync_vnode_count;
 		if (syncer_state != SYNCER_RUNNING &&
-		    starttime != time_uptime) {
+		    sync_starttime != time_uptime) {
 			if (first_printf) {
 				printf("\nSyncing disks, vnodes remaining... ");
 				first_printf = 0;
 			}
 			printf("%d ", net_worklist_len);
 		}
-		starttime = time_uptime;
+		sync_starttime = time_uptime;
 
 		/*
 		 * Push files whose dirty time has expired.  Be careful
@@ -3161,7 +3216,7 @@ sched_sync(void)
 		 * filesystem activity.
 		 */
 		if (syncer_state != SYNCER_RUNNING ||
-		    time_uptime == starttime) {
+		    time_uptime == sync_starttime) {
 			thread_lock(td);
 			sched_prio(td, PPAUSE);
 			thread_unlock(td);
@@ -3169,7 +3224,7 @@ sched_sync(void)
 		if (syncer_state != SYNCER_RUNNING)
 			cv_timedwait(&sync_wakeup, &sync_mtx,
 			    hz / SYNCER_SHUTDOWN_SPEEDUP);
-		else if (time_uptime == starttime)
+		else if (time_uptime == sync_starttime)
 			cv_timedwait(&sync_wakeup, &sync_mtx, hz);
 	}
 }

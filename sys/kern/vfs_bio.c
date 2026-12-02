@@ -66,6 +66,7 @@
 #include <sys/mount.h>
 #include <sys/mutex.h>
 #include <sys/kernel.h>
+#include <sys/kpark.h>
 #include <sys/kthread.h>
 #include <sys/pctrie.h>
 #include <sys/proc.h>
@@ -189,6 +190,8 @@ static void breada(struct vnode *, daddr_t *, int *, int, struct ucred *, int,
 static int buf_flush(struct vnode *vp, struct bufdomain *, int);
 static int flushbufqueues(struct vnode *, struct bufdomain *, int, int);
 static void buf_daemon(void);
+static void buf_daemon_loop(void *arg);
+static void bufspace_daemon_loop(void *arg);
 static __inline void bd_wakeup(void);
 static int sysctl_runningspace(SYSCTL_HANDLER_ARGS);
 static void bufkva_reclaim(vmem_t *, int);
@@ -802,6 +805,14 @@ bufspace_daemon(void *arg)
 
 	EVENTHANDLER_REGISTER(shutdown_pre_sync, bufspace_daemon_shutdown, bd,
 	    SHUTDOWN_PRI_LAST + 100);
+	bufspace_daemon_loop(bd);
+}
+
+/* The daemon's loop; a park for a machine snapshot restarts it. */
+static void
+bufspace_daemon_loop(void *arg)
+{
+	struct bufdomain *bd = arg;
 
 	BD_RUN_LOCK(bd);
 	while (!bd->bd_shutdown) {
@@ -868,6 +879,8 @@ bufspace_daemon(void *arg)
 		atomic_store_int(&bd->bd_running, 0);
 		if (bd->bd_bufspace < bd->bd_bufspacethresh &&
 		    bd->bd_freebuffers > bd->bd_lofreebuffers) {
+			KPARK_MSLEEP(&bd->bd_running, BD_RUN_LOCKPTR(bd),
+			    bufspace_daemon_loop, bd);
 			msleep(&bd->bd_running, BD_RUN_LOCKPTR(bd),
 			    PRIBIO, "-", hz);
 		} else {
@@ -3519,9 +3532,6 @@ buf_daemon_shutdown(void *arg __unused, int howto __unused)
 static void
 buf_daemon(void)
 {
-	struct bufdomain *bd;
-	int speedupreq;
-	int lodirty;
 	int i;
 
 	/*
@@ -3546,6 +3556,18 @@ buf_daemon(void)
 	 * This process is allowed to take the buffer cache to the limit
 	 */
 	curthread->td_pflags |= TDP_NORUNNINGBUF | TDP_BUFNEED;
+	buf_daemon_loop(NULL);
+}
+
+/* The daemon's loop; a park for a machine snapshot restarts it. */
+static void
+buf_daemon_loop(void *arg __unused)
+{
+	struct bufdomain *bd;
+	int speedupreq;
+	int lodirty;
+	int i;
+
 	mtx_lock(&bdlock);
 	while (!bd_shutdown) {
 		bd_request = 0;
@@ -3604,6 +3626,8 @@ buf_daemon(void)
 			bdirtywakeup();
 			if (runningbufspace <= lorunningspace)
 				runningwakeup();
+			KPARK_MSLEEP(&bd_request, &bdlock, buf_daemon_loop,
+			    NULL);
 			msleep(&bd_request, &bdlock, PVM, "psleep", hz);
 		} else {
 			/*
@@ -3611,6 +3635,8 @@ buf_daemon(void)
 			 * still have too many dirty buffers, we
 			 * have to sleep and try again.  (rare)
 			 */
+			KPARK_MSLEEP(&bd_request, &bdlock, buf_daemon_loop,
+			    NULL);
 			msleep(&bd_request, &bdlock, PVM, "qsleep", hz / 10);
 		}
 	}

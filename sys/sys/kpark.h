@@ -53,7 +53,12 @@
  * before the loop runs again unless fn skips it. Otherwise the point
  * returns with the lock still held. Either way it marks chan as the sleep
  * a cycle may end: a cycle ends that sleep without cause, and the loop
- * comes round to its point; it ends no other sleep of the thread.
+ * comes round to its point. It ends no sleep of the thread on another
+ * channel, but any sleep on chan, so another sleep of the loop on chan
+ * needs a point of its own. A wakeup from a waker that does not hold the
+ * lock can come between the loop's test for work and its park: the
+ * sleep's timeout would have caught it, but the park sees it only at the
+ * end of the cycle.
  * KPARK_TSLEEP() is the point before a sleep without a lock,
  * KPARK_CV_WAIT() before a wait on a condition variable. Under a sleepable
  * lock (sx, rwlock) a wakeup that comes while the point drops the lock is
