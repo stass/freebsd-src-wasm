@@ -94,8 +94,12 @@ u_int wasm_park_users;
 u_int wasm_park_kthreads;
 /* Set while kwparkd waits parked for the idle thread's check. */
 u_int wasm_park_point;
-/* machdep.park.kernel: cycles park the kernel threads too. */
-static int park_kernel;
+/*
+ * machdep.park.kernel: cycles park the kernel threads too and reach the
+ * point, as a snapshot needs; 0 parks the user threads alone, to tell a
+ * user blocker from a kernel one.
+ */
+static int park_kernel = 1;
 
 /*
  * The cycles: requested and ended (the request handler and kwparkd
