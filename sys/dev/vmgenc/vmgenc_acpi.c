@@ -114,6 +114,7 @@ vmgenc_status_changed(void *context)
 	vmgenc_harvest_all(sc->vmg_cache_guid, sizeof(sc->vmg_cache_guid));
 
 	EVENTHANDLER_INVOKE(acpi_vmgenc_event);
+	EVENTHANDLER_INVOKE(vm_generation);
 	acpi_UserNotify("VMGenerationCounter", acpi_get_handle(dev), 0);
 }
 

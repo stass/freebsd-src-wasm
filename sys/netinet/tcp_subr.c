@@ -341,6 +341,7 @@ static struct inpcb *tcp_drop_syn_sent(struct inpcb *, int);
 static char *	tcp_log_addr(struct in_conninfo *inc, struct tcphdr *th,
 		    const void *ip4hdr, const void *ip6hdr);
 static void	tcp_default_switch_failed(struct tcpcb *tp);
+static void	tcp_vm_generation(void *);
 
 #ifdef INET
 static ipproto_ctlinput_t	tcp_ctlinput;
@@ -1518,6 +1519,8 @@ tcp_init(void *arg __unused)
 	ISN_LOCK_INIT();
 	EVENTHANDLER_REGISTER(vm_lowmem, tcp_drain, NULL, LOWMEM_PRI_DEFAULT);
 	EVENTHANDLER_REGISTER(mbuf_lowmem, tcp_drain, NULL, LOWMEM_PRI_DEFAULT);
+	EVENTHANDLER_REGISTER(vm_generation, tcp_vm_generation, NULL,
+	    EVENTHANDLER_PRI_ANY);
 
 	tcp_inp_lro_direct_queue = counter_u64_alloc(M_WAITOK);
 	tcp_inp_lro_wokeup_queue = counter_u64_alloc(M_WAITOK);
@@ -3544,6 +3547,28 @@ tcp_new_isn(struct in_conninfo *inc)
 	new_isn += V_isn_offset;
 	ISN_UNLOCK();
 	return (new_isn);
+}
+
+/*
+ * A copy of the machine (vm_generation): draw the ISN secret again at the
+ * next connection, and the timestamp offset secret now, so that copies
+ * do not share them.  Connections made before keep their offsets.
+ */
+static void
+tcp_vm_generation(void *arg __unused)
+{
+	VNET_ITERATOR_DECL(vnet_iter);
+
+	VNET_LIST_RLOCK_NOSLEEP();
+	VNET_FOREACH(vnet_iter) {
+		CURVNET_SET(vnet_iter);
+		ISN_LOCK();
+		V_isn_last_reseed = 0;
+		ISN_UNLOCK();
+		arc4rand(&V_ts_offset_secret, sizeof(V_ts_offset_secret), 0);
+		CURVNET_RESTORE();
+	}
+	VNET_LIST_RUNLOCK_NOSLEEP();
 }
 
 /*

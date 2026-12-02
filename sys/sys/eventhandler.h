@@ -220,6 +220,16 @@ EVENTHANDLER_DECLARE(vm_lowmem, vm_lowmem_handler_t);
 /* Some of mbuf(9) zones reached maximum */
 EVENTHANDLER_DECLARE(mbuf_lowmem, vm_lowmem_handler_t);
 
+/*
+ * The machine is a copy of another (vmgenc(4)'s generation changed, or a
+ * machine was restored from a snapshot): random(4) is reseeded, but what
+ * was drawn from it once (secrets kept for the system's lifetime) is
+ * shared with every other copy.  A subsystem that holds such a secret may
+ * draw it again here; those that do not keep theirs.
+ */
+typedef void (*vm_generation_handler_t)(void *);
+EVENTHANDLER_DECLARE(vm_generation, vm_generation_handler_t);
+
 /* Root mounted event */
 typedef void (*mountroot_handler_t)(void *);
 EVENTHANDLER_DECLARE(mountroot, mountroot_handler_t);
