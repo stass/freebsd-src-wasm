@@ -76,6 +76,7 @@
 #include <sys/systm.h>
 #include <sys/limits.h>
 #include <sys/kernel.h>
+#include <sys/kpark.h>
 #include <sys/eventhandler.h>
 #include <sys/lock.h>
 #include <sys/mutex.h>
@@ -113,6 +114,8 @@
 
 /* the kernel process "vm_daemon" */
 static void vm_daemon(void);
+static void vm_daemon_loop(bool dosleep);
+static void vm_daemon_restart(void *arg);
 static struct proc *vmproc;
 
 static struct kproc_desc vm_kp = {
@@ -290,22 +293,44 @@ vm_swapout_map_deactivate_pages(vm_map_t map, long desired)
 static void
 vm_daemon(void)
 {
+
+#ifdef RACCT
+	if (racct_enable && vm_daemon_timeout == 0)
+		vm_daemon_timeout = hz;
+#endif
+	vm_daemon_loop(true);
+}
+
+/*
+ * A park for a machine snapshot takes the place of the daemon's sleep, and
+ * whatever ends it restarts the daemon here, to scan as after the sleep.
+ */
+static void
+vm_daemon_restart(void *arg __unused)
+{
+
+	vm_daemon_loop(false);
+}
+
+static void
+vm_daemon_loop(bool dosleep)
+{
 	struct rlimit rsslim;
 	struct proc *p;
 	struct thread *td;
 	struct vmspace *vm;
 	int breakout, tryagain, attempts;
 
-#ifdef RACCT
-	if (racct_enable && vm_daemon_timeout == 0)
-		vm_daemon_timeout = hz;
-#endif
-
 	while (true) {
-		mtx_lock(&vm_daemon_mtx);
-		msleep(&vm_daemon_needed, &vm_daemon_mtx, PPAUSE, "psleep",
-		    vm_daemon_timeout);
-		mtx_unlock(&vm_daemon_mtx);
+		if (dosleep) {
+			mtx_lock(&vm_daemon_mtx);
+			KPARK_MSLEEP(&vm_daemon_needed, &vm_daemon_mtx,
+			    vm_daemon_restart, NULL);
+			msleep(&vm_daemon_needed, &vm_daemon_mtx, PPAUSE,
+			    "psleep", vm_daemon_timeout);
+			mtx_unlock(&vm_daemon_mtx);
+		}
+		dosleep = true;
 
 		/*
 		 * Scan for processes exceeding their rlimits.

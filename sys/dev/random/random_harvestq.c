@@ -37,6 +37,7 @@
 #include <sys/eventhandler.h>
 #include <sys/hash.h>
 #include <sys/kernel.h>
+#include <sys/kpark.h>
 #include <sys/kthread.h>
 #include <sys/linker.h>
 #include <sys/lock.h>
@@ -78,6 +79,7 @@
 #define	RANDOM_KTHREAD_HZ	10
 
 static void random_kthread(void);
+static void random_kthread_loop(void *arg);
 static void random_sources_feed(void);
 
 /*
@@ -172,10 +174,19 @@ random_harvestq_fast_process_event(struct harvest_event *event)
 static void
 random_kthread(void)
 {
+
+	random_kthread_control = 1;
+	random_kthread_loop(NULL);
+}
+
+/* The harvester's loop; a park for a machine snapshot restarts it. */
+static void
+random_kthread_loop(void *arg __unused)
+{
 	struct harvest_context *hc;
 
 	hc = &harvest_context;
-	for (random_kthread_control = 1; random_kthread_control;) {
+	while (random_kthread_control) {
 		struct entropy_buffer *buf;
 		u_int entries;
 
@@ -202,6 +213,7 @@ random_kthread(void)
 			}
 		}
 		/* XXX: FIX!! This is a *great* place to pass hardware/live entropy to random(9) */
+		KPARK_TSLEEP(&hc->hc_kthread_proc, random_kthread_loop, NULL);
 		tsleep_sbt(&hc->hc_kthread_proc, 0, "-",
 		    SBT_1S/RANDOM_KTHREAD_HZ, 0, C_PREL(1));
 	}

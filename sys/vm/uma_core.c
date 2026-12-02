@@ -61,6 +61,7 @@
 #include <sys/domainset.h>
 #include <sys/eventhandler.h>
 #include <sys/kernel.h>
+#include <sys/kpark.h>
 #include <sys/types.h>
 #include <sys/limits.h>
 #include <sys/queue.h>
@@ -5441,9 +5442,12 @@ uma_reclaim_worker(void *arg __unused)
 
 	for (;;) {
 		sx_xlock(&uma_reclaim_lock);
-		while (atomic_load_int(&uma_reclaim_needed) == 0)
+		while (atomic_load_int(&uma_reclaim_needed) == 0) {
+			KPARK_MSLEEP(uma_reclaim, &uma_reclaim_lock,
+			    uma_reclaim_worker, NULL);
 			sx_sleep(uma_reclaim, &uma_reclaim_lock, PVM, "umarcl",
 			    hz);
+		}
 		sx_xunlock(&uma_reclaim_lock);
 		EVENTHANDLER_INVOKE(vm_lowmem, VM_LOW_KMEM);
 		uma_reclaim(UMA_RECLAIM_DRAIN_CPU);

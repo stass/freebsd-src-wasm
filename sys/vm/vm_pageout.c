@@ -78,6 +78,7 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
+#include <sys/kpark.h>
 #include <sys/blockcount.h>
 #include <sys/eventhandler.h>
 #include <sys/limits.h>
@@ -230,6 +231,8 @@ static u_int isqrt(u_int num);
 static int vm_pageout_launder(struct vm_domain *vmd, int launder,
     bool in_shortfall);
 static void vm_pageout_laundry_worker(void *arg);
+static void vm_pageout_laundry_loop(void *arg);
+static void vm_pageout_worker_loop(void *arg);
 
 struct scan_state {
 	struct vm_batchqueue bq;
@@ -982,21 +985,9 @@ static void
 vm_pageout_laundry_worker(void *arg)
 {
 	struct vm_domain *vmd;
-	struct vm_pagequeue *pq;
-	uint64_t nclean, ndirty, nfreed;
-	int domain, last_target, launder, shortfall, shortfall_cycle, target;
-	bool in_shortfall;
 
-	domain = (uintptr_t)arg;
-	vmd = VM_DOMAIN(domain);
-	pq = &vmd->vmd_pagequeues[PQ_LAUNDRY];
+	vmd = VM_DOMAIN((uintptr_t)arg);
 	KASSERT(vmd->vmd_segs != 0, ("domain without segments"));
-
-	shortfall = 0;
-	in_shortfall = false;
-	shortfall_cycle = 0;
-	last_target = target = 0;
-	nfreed = 0;
 
 	/*
 	 * Calls to these handlers are serialized by the swap syscall lock.
@@ -1005,6 +996,33 @@ vm_pageout_laundry_worker(void *arg)
 	    EVENTHANDLER_PRI_ANY);
 	(void)EVENTHANDLER_REGISTER(swapoff, vm_pageout_swapoff, vmd,
 	    EVENTHANDLER_PRI_ANY);
+	vm_pageout_laundry_loop(arg);
+}
+
+/*
+ * The laundry worker's loop. A park for a machine snapshot, which takes
+ * the place of its idle sleep, restarts it with fresh state: the clean
+ * pages freed since the last background laundering are forgotten, and a
+ * finished shortfall run ends.
+ */
+static void
+vm_pageout_laundry_loop(void *arg)
+{
+	struct vm_domain *vmd;
+	struct vm_pagequeue *pq;
+	uint64_t nclean, ndirty, nfreed;
+	int domain, last_target, launder, shortfall, shortfall_cycle, target;
+	bool in_shortfall;
+
+	domain = (uintptr_t)arg;
+	vmd = VM_DOMAIN(domain);
+	pq = &vmd->vmd_pagequeues[PQ_LAUNDRY];
+
+	shortfall = 0;
+	in_shortfall = false;
+	shortfall_cycle = 0;
+	last_target = target = 0;
+	nfreed = 0;
 
 	/*
 	 * The pageout laundry worker is never done, so loop forever.
@@ -1107,9 +1125,13 @@ dolaundry:
 		 * kicks us.
 		 */
 		vm_pagequeue_lock(pq);
-		if (target == 0 && vmd->vmd_laundry_request == VM_LAUNDRY_IDLE)
+		if (target == 0 && vmd->vmd_laundry_request == VM_LAUNDRY_IDLE) {
+			KPARK_MSLEEP(&vmd->vmd_laundry_request,
+			    vm_pagequeue_lockptr(pq), vm_pageout_laundry_loop,
+			    arg);
 			(void)mtx_sleep(&vmd->vmd_laundry_request,
 			    vm_pagequeue_lockptr(pq), PVM, "launds", 0);
+		}
 
 		/*
 		 * If the pagedaemon has indicated that it's in shortfall, start
@@ -2133,14 +2155,8 @@ static void
 vm_pageout_worker(void *arg)
 {
 	struct vm_domain *vmd;
-	u_int ofree;
-	int addl_shortage, domain, shortage;
-	bool target_met;
 
-	domain = (uintptr_t)arg;
-	vmd = VM_DOMAIN(domain);
-	shortage = 0;
-	target_met = true;
+	vmd = VM_DOMAIN((uintptr_t)arg);
 
 	/*
 	 * XXXKIB It could be useful to bind pageout daemon threads to
@@ -2150,6 +2166,26 @@ vm_pageout_worker(void *arg)
 
 	KASSERT(vmd->vmd_segs != 0, ("domain without segments"));
 	vmd->vmd_last_active_scan = ticks;
+	vm_pageout_worker_loop(arg);
+}
+
+/*
+ * The page daemon's loop. A park for a machine snapshot, which takes the
+ * place of its idle sleep, restarts it with target_met set: it does not
+ * pause before its next scan if the last one fell short.
+ */
+static void
+vm_pageout_worker_loop(void *arg)
+{
+	struct vm_domain *vmd;
+	u_int ofree;
+	int addl_shortage, domain, shortage;
+	bool target_met;
+
+	domain = (uintptr_t)arg;
+	vmd = VM_DOMAIN(domain);
+	shortage = 0;
+	target_met = true;
 
 	/*
 	 * The pageout daemon worker is never done, so loop forever.
@@ -2181,6 +2217,9 @@ vm_pageout_worker(void *arg)
 			 * No, sleep until the next wakeup or until pages
 			 * need to have their reference stats updated.
 			 */
+			KPARK_MSLEEP(&vmd->vmd_pageout_wanted,
+			    vm_domain_pageout_lockptr(vmd),
+			    vm_pageout_worker_loop, arg);
 			if (mtx_sleep(&vmd->vmd_pageout_wanted,
 			    vm_domain_pageout_lockptr(vmd), PDROP | PVM,
 			    "psleep", hz / VM_INACT_SCAN_RATE) == 0)
