@@ -60,6 +60,7 @@
 #include <sys/imgact.h>
 #include <sys/jail.h>
 #include <sys/kernel.h>
+#include <sys/kpark.h>
 #include <sys/ktr.h>
 #include <sys/lock.h>
 #include <sys/loginclass.h>
@@ -99,6 +100,7 @@
 #include <ddb/db_sym.h>
 
 void mi_startup(void);				/* Should be elsewhere */
+static void mi_startup_sleep(void *);
 
 /* Components of the first process -- never freed. */
 static struct session session0;
@@ -345,8 +347,20 @@ mi_startup(void)
 	 * Just sleep forever.  This thread could be repurposed for something if
 	 * the need arises.
 	 */
-	for (;;)
+	mi_startup_sleep(NULL);
+}
+
+/*
+ * Where thread0 sleeps for ever once it has started the system; it parks
+ * there for machine snapshots.
+ */
+static void
+mi_startup_sleep(void *arg __unused)
+{
+	for (;;) {
+		KPARK_POINT(mi_startup_sleep, NULL);
 		tsleep(__builtin_frame_address(0), PNOLOCK, "-", 0);
+	}
 }
 
 static void

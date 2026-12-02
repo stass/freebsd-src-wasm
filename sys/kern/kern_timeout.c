@@ -47,6 +47,7 @@
 #include <sys/file.h>
 #include <sys/interrupt.h>
 #include <sys/kernel.h>
+#include <sys/kpark.h>
 #include <sys/ktr.h>
 #include <sys/kthread.h>
 #include <sys/lock.h>
@@ -868,6 +869,8 @@ softclock_thread(void *arg)
 			 */
 			thread_lock(td);
 			thread_lock_set(td, (struct mtx *)&cc->cc_lock);
+			/* Park instead, while a machine snapshot asks. */
+			KPARK_POINT_LOCKED(softclock_thread, arg);
 			TD_SET_IWAIT(td);
 			mi_switch(SW_VOL | SWT_IWAIT);
 

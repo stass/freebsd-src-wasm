@@ -39,6 +39,7 @@
 #include <sys/systm.h>
 #include <sys/interrupt.h>
 #include <sys/kernel.h>
+#include <sys/kpark.h>
 #include <sys/kthread.h>
 #include <sys/ktr.h>
 #include <sys/limits.h>
@@ -1308,6 +1309,8 @@ ithread_loop(void *arg)
 		thread_lock(td);
 		if (atomic_load_acq_int(&ithd->it_need) == 0 &&
 		    (ithd->it_flags & (IT_DEAD | IT_WAIT)) == 0) {
+			/* Park instead, while a machine snapshot asks. */
+			KPARK_POINT_LOCKED(ithread_loop, arg);
 			TD_SET_IWAIT(td);
 			ie->ie_count = 0;
 			mi_switch(SW_VOL | SWT_IWAIT);

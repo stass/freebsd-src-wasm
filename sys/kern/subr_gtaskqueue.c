@@ -31,6 +31,7 @@
 #include <sys/bus.h>
 #include <sys/cpuset.h>
 #include <sys/kernel.h>
+#include <sys/kpark.h>
 #include <sys/kthread.h>
 #include <sys/libkern.h>
 #include <sys/limits.h>
@@ -534,14 +535,14 @@ gtaskqueue_run_callback(struct gtaskqueue *tq,
 		tq_callback(tq->tq_cb_contexts[cb_type]);
 }
 
+/* The loop of a taskqueue thread; it parks for machine snapshots. */
 static void
-gtaskqueue_thread_loop(void *arg)
+gtaskqueue_thread_run(void *arg)
 {
 	struct gtaskqueue **tqp, *tq;
 
 	tqp = arg;
 	tq = *tqp;
-	gtaskqueue_run_callback(tq, TASKQUEUE_CALLBACK_TYPE_INIT);
 	TQ_LOCK(tq);
 	while ((tq->tq_flags & TQ_FLAGS_ACTIVE) != 0) {
 		/* XXX ? */
@@ -553,6 +554,12 @@ gtaskqueue_thread_loop(void *arg)
 		 */
 		if ((tq->tq_flags & TQ_FLAGS_ACTIVE) == 0)
 			break;
+		if (KPARK_PENDING()) {
+			TQ_UNLOCK(tq);
+			KPARK_POINT(gtaskqueue_thread_run, arg);
+			TQ_LOCK(tq);
+			continue;
+		}
 		TQ_SLEEP(tq, tq, "-");
 	}
 	gtaskqueue_run_locked(tq);
@@ -570,6 +577,17 @@ gtaskqueue_thread_loop(void *arg)
 	wakeup_one(tq->tq_threads);
 	TQ_UNLOCK(tq);
 	kthread_exit();
+}
+
+static void
+gtaskqueue_thread_loop(void *arg)
+{
+	struct gtaskqueue **tqp, *tq;
+
+	tqp = arg;
+	tq = *tqp;
+	gtaskqueue_run_callback(tq, TASKQUEUE_CALLBACK_TYPE_INIT);
+	gtaskqueue_thread_run(arg);
 }
 
 static void

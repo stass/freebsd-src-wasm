@@ -32,6 +32,7 @@
 #include <sys/cpuset.h>
 #include <sys/interrupt.h>
 #include <sys/kernel.h>
+#include <sys/kpark.h>
 #include <sys/kthread.h>
 #include <sys/libkern.h>
 #include <sys/limits.h>
@@ -856,14 +857,14 @@ taskqueue_run_callback(struct taskqueue *tq,
 		tq_callback(tq->tq_cb_contexts[cb_type]);
 }
 
-void
-taskqueue_thread_loop(void *arg)
+/* The loop of a taskqueue thread; it parks for machine snapshots. */
+static void
+taskqueue_thread_run(void *arg)
 {
 	struct taskqueue **tqp, *tq;
 
 	tqp = arg;
 	tq = *tqp;
-	taskqueue_run_callback(tq, TASKQUEUE_CALLBACK_TYPE_INIT);
 	TQ_LOCK(tq);
 	while ((tq->tq_flags & TQ_FLAGS_ACTIVE) != 0) {
 		/* XXX ? */
@@ -875,6 +876,12 @@ taskqueue_thread_loop(void *arg)
 		 */
 		if ((tq->tq_flags & TQ_FLAGS_ACTIVE) == 0)
 			break;
+		if (KPARK_PENDING()) {
+			TQ_UNLOCK(tq);
+			KPARK_POINT(taskqueue_thread_run, arg);
+			TQ_LOCK(tq);
+			continue;
+		}
 		TQ_SLEEP(tq, tq, "-");
 	}
 	taskqueue_run_locked(tq);
@@ -892,6 +899,17 @@ taskqueue_thread_loop(void *arg)
 	wakeup_one(tq->tq_threads);
 	TQ_UNLOCK(tq);
 	kthread_exit();
+}
+
+void
+taskqueue_thread_loop(void *arg)
+{
+	struct taskqueue **tqp, *tq;
+
+	tqp = arg;
+	tq = *tqp;
+	taskqueue_run_callback(tq, TASKQUEUE_CALLBACK_TYPE_INIT);
+	taskqueue_thread_run(arg);
 }
 
 void
