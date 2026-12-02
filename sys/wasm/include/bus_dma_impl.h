@@ -86,6 +86,6 @@ int common_bus_dma_tag_create(struct bus_dma_tag_common *parent,
     bus_size_t maxsegsz, int flags, bus_dma_lock_t *lockfunc,
     void *lockfuncarg, size_t sz, void **dmat);
 
-extern struct bus_dma_impl bus_dma_bounce_impl;
+extern struct bus_dma_impl bus_dma_ident_impl;
 
 #endif

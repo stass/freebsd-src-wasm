@@ -18,6 +18,7 @@ wasm/dev/kwnet/kwnet.c		optional kwnet
 wasm/dev/kwvsock/kwvsock.c	optional kwvsock
 wasm/wasm/autoconf.c		standard
 wasm/wasm/build_id.S		standard
+wasm/wasm/busdma_machdep.c	standard
 wasm/wasm/clock.c		standard
 wasm/wasm/console.c		standard
 wasm/wasm/dump_machdep.c		standard
