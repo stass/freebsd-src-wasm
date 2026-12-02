@@ -15,6 +15,7 @@
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/errno.h>
 
 #include <machine/md_var.h>
 #include <machine/wasi.h>
@@ -76,6 +77,14 @@ uint64_t
 wasm_realtime_ns(void)
 {
 	return (wasi_clock(WASI_CLOCK_REALTIME));
+}
+
+int
+wasm_random(void *buf, size_t len)
+{
+	if (len > UINT32_MAX || wasi_random_get(wasi_ptr(buf), len) != 0)
+		return (EIO);
+	return (0);
 }
 
 void

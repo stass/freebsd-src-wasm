@@ -64,6 +64,28 @@ int	wasm_intr_establish(int irq, void (*fn)(void *), void *arg);
 void	wasm_clock_poll(void);
 /* clock.c: nanoseconds until the event timer's deadline, -1 if none. */
 int64_t	wasm_clock_timeout(void);
+/* wasi.c: fill buf with len bytes of the host's randomness; 0 or an errno. */
+int	wasm_random(void *buf, size_t len);
+
+/*
+ * snapshot.c: machine snapshots (PLAN.md section 3.12). At the
+ * consistent point, take one (0, or the host's errno); refuse one that a
+ * cycle did not bring to the point; after a snapshot or a restore of one,
+ * before kwparkd unparks anyone, step the clock and, after a restore,
+ * reseed the random generators and run the wasm_restore handlers.
+ */
+int	wasm_snapshot_take(void);
+void	wasm_snapshot_refuse(const char *blocker);
+void	wasm_snapshot_after(bool restored);
+
+/* park.c, set by kwblk: whether a request is in flight or waits. */
+extern bool (*wasm_block_busy)(void);
+
+#ifdef _SYS_EVENTHANDLER_H_
+/* After a restore: what the old host held (vsock connections) is gone. */
+typedef void (*wasm_restore_fn)(void *);
+EVENTHANDLER_DECLARE(wasm_restore, wasm_restore_fn);
+#endif
 
 #endif /* _KERNEL */
 

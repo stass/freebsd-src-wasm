@@ -444,6 +444,20 @@ kwblk_shutdown(void *arg __unused, int howto __unused)
 	}
 }
 
+/*
+ * Whether a PDU is in flight (or finished and not reaped yet) or a bio
+ * waits for one. A snapshot's point waits until neither (park.c): the
+ * host has no request in flight then, and the bios of the snapshot were
+ * all completed. It runs at the point, where nothing else runs, so it
+ * reads without kwblk_mtx.
+ */
+static bool
+kwblk_busy(void)
+{
+	return (kwblk_free != KWBLK_ALL_FREE ||
+	    bioq_first(&kwblk_waitq) != NULL);
+}
+
 /* WASM_IRQ_BLOCK: a filter, so leave the work to the task. */
 static void
 kwblk_intr(void *arg __unused)
@@ -550,6 +564,7 @@ kwblk_modevent(module_t mod __unused, int type, void *data __unused)
 		    SHUTDOWN_PRI_DEFAULT);
 		error = wasm_intr_establish(WASM_IRQ_BLOCK, kwblk_intr, NULL);
 		kwblk_have_intr = error == 0;
+		wasm_block_busy = kwblk_busy;
 		return (error);
 	case MOD_QUIESCE:
 	case MOD_UNLOAD:

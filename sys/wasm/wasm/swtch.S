@@ -21,6 +21,7 @@
 	.import_module wasm_switch_to, unkernel
 	.import_name wasm_switch_to, wasm_switch_to
 	.functype wasm_thread_start(i64, i64) -> ()
+	.functype wasm_resume() -> ()
 
 	.section .text,"",@
 
@@ -68,5 +69,33 @@ ret_from_fork:
 	local.get 0
 	local.get 1
 	call wasm_thread_start
+	unreachable
+	end_function
+
+/*
+ * kw_resume(): the entry of a restored machine (exported, Makefile.wasm),
+ * called by the host instead of _start on a fresh wasm stack of a new
+ * instance whose memory is a snapshot's. The instance's globals are its
+ * own: __stack_pointer, its only mutable one, is set here to the idle
+ * thread's C stack, saved at the point (snapshot.c); curthread and all
+ * else are memory. Memory without a saved point (wasm_resume_sp 0) is no
+ * snapshot of this kernel: stop with a trap, which reads nothing more.
+ * Never returns.
+ */
+	.globl kw_resume
+	.type kw_resume,@function
+kw_resume:
+	.functype kw_resume() -> ()
+	.local i64
+	i64.const wasm_resume_sp
+	i64.load 0
+	local.tee 0
+	i64.eqz
+	if
+	unreachable
+	end_if
+	local.get 0
+	global.set __stack_pointer
+	call wasm_resume
 	unreachable
 	end_function

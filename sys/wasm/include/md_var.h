@@ -34,7 +34,11 @@ void	wasm_user_mode(struct thread *td) __dead2;
 /* park.c: park-and-resume cycles. */
 extern u_int wasm_park_users;
 extern u_int wasm_park_point;
-void	wasm_park_idle(void);
+/* How often the idle thread looks at the point again while it waits. */
+#define	WASM_PARK_POINT_POLL_NS	(10 * 1000 * 1000)
+bool	wasm_park_idle(void);
+void	wasm_park_point_leave(bool restored);
+void	wasm_park_request(bool snapshot, bool sync);
 void	wasm_park_user(struct thread *td);
 void	wasm_park_syscall(struct thread *td, struct trapframe *tf);
 void	wasm_park_erestart(struct thread *td, struct trapframe *tf);

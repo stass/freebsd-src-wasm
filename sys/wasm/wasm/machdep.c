@@ -207,17 +207,33 @@ cpu_idle_wakeup(int cpu __unused)
 	return (0);
 }
 
+/*
+ * A park cycle waits for this thread to reach its point (park.c), in a
+ * spin section of its own: a restore leaves the point through the same
+ * spin section (wasm_resume()). While the point waits, the idle wait is
+ * short, so that it looks again.
+ */
 void
 cpu_idle(int busy)
 {
+	int64_t timeout;
+	bool wait;
+
+	wait = false;
+	if (__predict_false(atomic_load_int(&wasm_park_point) != 0)) {
+		spinlock_enter();
+		wait = wasm_park_idle();
+		spinlock_exit();
+	}
 	spinlock_enter();
-	/* A park cycle waits for this thread to check its point (park.c). */
-	if (__predict_false(atomic_load_int(&wasm_park_point) != 0))
-		wasm_park_idle();
 	if (!busy)
 		cpu_idleclock();
-	if (!sched_runnable())
-		wasm_idle(wasm_clock_timeout());
+	if (!sched_runnable()) {
+		timeout = wasm_clock_timeout();
+		if (wait && (timeout < 0 || timeout > WASM_PARK_POINT_POLL_NS))
+			timeout = WASM_PARK_POINT_POLL_NS;
+		wasm_idle(timeout);
+	}
 	if (!busy)
 		cpu_activeclock();
 	spinlock_exit();

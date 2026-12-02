@@ -40,10 +40,13 @@
  * sleepq_remove() (sleepq_abort() is for interruptible sleeps only); the
  * loop finds no work and comes round. It ends no other sleep: a thread
  * sleeping anywhere else is left to come round by itself. Then kwparkd
- * parks itself, and the idle thread runs: in cpu_idle() it checks that no
- * thread but itself has PCB_STARTED, the consistent point, and wakes
- * kwparkd alone, which unparks the rest. Anything may wake a parked kernel
- * thread meanwhile; it starts afresh, serves its work and parks again.
+ * parks itself, and the idle thread runs: in cpu_idle() it waits until no
+ * thread but itself has PCB_STARTED, kwblk has no request in flight and
+ * no device interrupt is pending, the consistent point. There it takes
+ * the snapshot, if the cycle is one (snapshot.c), and wakes kwparkd alone,
+ * which does what a snapshot or a restore needs and unparks the rest.
+ * Anything may wake a parked kernel thread meanwhile; it starts afresh,
+ * serves its work and parks again.
  *
  * A cycle fails when a user thread does not park in time: a stopped or
  * traced process (its threads are suspended inside ast()), an
@@ -53,9 +56,10 @@
  * "comm[pid]:wmesg"; so does a kernel thread that does not come to its
  * park point in time.
  *
- * sysctl machdep.park.request asks for a cycle; the other nodes of
- * machdep.park report how the last one went and count the threads
- * parked and resumed.
+ * sysctl machdep.park.request asks for a cycle, and the host's
+ * WASM_IRQ_SNAPSHOT for a snapshot cycle (snapshot.c); the other nodes of
+ * machdep.park report how the last one went and count the threads parked
+ * and resumed.
  */
 
 #include <sys/param.h>
@@ -63,6 +67,7 @@
 #include <sys/condvar.h>
 #include <sys/kernel.h>
 #include <sys/kthread.h>
+#include <sys/mount.h>
 #include <sys/limits.h>
 #include <sys/lock.h>
 #include <sys/mutex.h>
@@ -74,19 +79,27 @@
 #include <sys/sx.h>
 #include <sys/syscall.h>
 #include <sys/sysctl.h>
+#include <sys/vnode.h>
 
 #include <machine/armreg.h>
 #include <machine/frame.h>
 #include <machine/kpark.h>
 #include <machine/md_var.h>
 #include <machine/pcb.h>
+#include <machine/wasm.h>
 
 #ifdef SMP
 #error "park.c assumes one CPU: no user thread may run while kwparkd does"
 #endif
 
-/* How long a cycle waits for the user threads to park. */
+/*
+ * How long a cycle waits for the user threads to park, for the kernel
+ * threads, and at the point.
+ */
 #define	PARK_TIMEOUT	(2 * SBT_1S)
+/* Pending host interrupts that stop the point: all but the snapshot's. */
+#define	PARK_DEVICE_IRQS						\
+	~((1u << WASM_IRQ_SNAPSHOT) | (1u << WASM_IRQ_DROP_CACHES))
 
 /* Set while a cycle parks user threads; wasm_user_mode() tests it. */
 u_int wasm_park_users;
@@ -115,6 +128,8 @@ static u_int park_users;		/* (m) threads it parked */
 static u_int park_usecs;		/* (m) its time */
 static u_int park_kthreads;		/* (m) kernel threads it parked */
 static u_int park_points;		/* (m) cycles that reached the point */
+static bool park_snap_req;		/* (m) the next cycle is a snapshot */
+static bool park_sync_req;		/* (m) it syncs first */
 static char park_blocker[MAXCOMLEN + 32] = "-"; /* (m) what failed it */
 
 /*
@@ -126,6 +141,11 @@ static struct {
 	u_int		req;		/* the request it ends */
 	sbintime_t	start;
 	int		kernel;		/* park_kernel when it started */
+	bool		snapshot;	/* the host asked for a snapshot */
+	bool		sync;		/* and for a sync first */
+	bool		snapped;	/* the host took it at the point */
+	bool		restored;	/* this is a restore of it */
+	sbintime_t	point_start;	/* when kwparkd parked itself */
 	int		error;
 	char		blocker[sizeof(park_blocker)];
 	char		others[1024];	/* kernel threads not parked */
@@ -135,6 +155,9 @@ static struct thread *kwparkd_td;
 /* Totals over all cycles. */
 static u_int park_parked;		/* (a) threads parked */
 static u_int park_resumed;		/* (a) threads resumed */
+
+/* kwblk: a request is in flight or waits; NULL without kwblk. */
+bool (*wasm_block_busy)(void);
 
 /* The continuation of a parked user thread: wasm_user_mode() follows. */
 static void
@@ -623,33 +646,73 @@ park_cycle_end(void)
 	    sizeof(park_blocker));
 	atomic_store_rel_int(&park_done, park_cyc.req);
 	mtx_unlock(&park_mtx);
+	/* The host waits for an answer until it has one. */
+	if (error != 0 && park_cyc.snapshot)
+		wasm_snapshot_refuse(park_cyc.blocker);
 }
 
 static void	kwparkd_loop(void *arg);
 
-/* kwparkd's continuation once the idle thread has checked the point. */
+/*
+ * kwparkd's continuation once the idle thread has left the point: after
+ * a snapshot, and after a restore of one, what it needs before anyone
+ * else runs (snapshot.c).
+ */
 static void
 park_resume_kwparkd(void *arg __unused)
 {
+	if (park_cyc.snapped || park_cyc.restored)
+		wasm_snapshot_after(park_cyc.restored);
 	park_cycle_end();
 	kwparkd_loop(NULL);
 }
 
 /*
- * The idle thread, kwparkd being parked (wasm_park_point set): check that
- * no thread but this one has PCB_STARTED, and wake kwparkd. It walks the
- * lists of processes and threads without their locks. kwparkd counted
- * every other thread parked under their locks before it parked itself,
- * and with one CPU, interrupts taken only at poll points and none in
- * this spinlock section, nothing that runs meanwhile can be in the
- * middle of changing a list.
+ * Leave the point: wake kwparkd alone. The idle thread comes here from
+ * its check, and a restored machine from kw_resume (wasm_resume()), whose
+ * memory is the idle thread's inside the check.
  */
 void
+wasm_park_point_leave(bool restored)
+{
+	struct thread *td;
+
+	if (restored)
+		park_cyc.restored = true;
+	atomic_store_rel_int(&wasm_park_point, 0);
+	td = kwparkd_td;
+	thread_lock(td);
+	KASSERT(td->td_md.md_parked && TD_AWAITING_INTR(td),
+	    ("wasm_park_point_leave: kwparkd not parked"));
+	td->td_md.md_parked = 0;
+	TD_CLR_IWAIT(td);
+	sched_wakeup(td, SRQ_BORING);
+}
+
+/*
+ * The idle thread, kwparkd being parked (wasm_park_point set), in a spin
+ * section of its own (cpu_idle()): the point is consistent when no thread
+ * but this one has PCB_STARTED, kwblk has no request in flight and no
+ * device interrupt is pending. Until then, or PARK_TIMEOUT, return true:
+ * the idle loop runs what comes (a completion, a thread it wakes; each
+ * parks again) and looks again within WASM_PARK_POINT_POLL_NS. At the point,
+ * take the snapshot if the cycle is one; then, or at the timeout, wake
+ * kwparkd and return false.
+ *
+ * It walks the lists of processes and threads without their locks: with
+ * one CPU, interrupts taken only at poll points and none in this spin
+ * section, and the idle thread running only when no other thread can,
+ * nothing can be in the middle of changing a list.
+ */
+bool
 wasm_park_idle(void)
 {
 	struct proc *p;
 	struct thread *td;
+	uint32_t irqs;
+	bool busy;
 
+	busy = false;
 	FOREACH_PROC_IN_SYSTEM(p) {
 		FOREACH_THREAD_IN_PROC(p, td) {
 			if (td == curthread ||
@@ -659,43 +722,100 @@ wasm_park_idle(void)
 			park_name(td, park_cyc.blocker,
 			    sizeof(park_cyc.blocker));
 			thread_unlock(td);
-			park_cyc.error = EBUSY;
+			busy = true;
 			goto found;
 		}
 	}
 found:
-	atomic_store_rel_int(&wasm_park_point, 0);
-	td = kwparkd_td;
-	thread_lock(td);
-	KASSERT(td->td_md.md_parked && TD_AWAITING_INTR(td),
-	    ("wasm_park_idle: kwparkd not parked"));
-	td->td_md.md_parked = 0;
-	TD_CLR_IWAIT(td);
-	sched_wakeup(td, SRQ_BORING);
+	irqs = wasm_host_irqs & PARK_DEVICE_IRQS;
+	if (!busy && wasm_block_busy != NULL && wasm_block_busy()) {
+		strlcpy(park_cyc.blocker, "kwblk:in flight",
+		    sizeof(park_cyc.blocker));
+		busy = true;
+	} else if (!busy && irqs != 0) {
+		snprintf(park_cyc.blocker, sizeof(park_cyc.blocker),
+		    "irq %d:pending", ffs(irqs) - 1);
+		busy = true;
+	}
+	if (busy) {
+		if (sbinuptime() - park_cyc.point_start < PARK_TIMEOUT)
+			return (true);
+		park_cyc.error = EBUSY;
+	} else if (park_cyc.snapshot) {
+		/* The host answers the snapshot itself. */
+		park_cyc.snapshot = false;
+		park_cyc.error = wasm_snapshot_take();
+		if (park_cyc.error != 0)
+			strlcpy(park_cyc.blocker, "host:busy",
+			    sizeof(park_cyc.blocker));
+		else
+			park_cyc.snapped = true;
+	}
+	wasm_park_point_leave(false);
+	return (false);
 }
 
 /*
- * One park-and-resume cycle, to end request req. A cycle that reaches the
- * consistent point does not return: kwparkd parks, and the idle thread's
- * check restarts it in park_resume_kwparkd(), which ends the cycle.
+ * Write every writable mount's dirty data to its disk and wait for it, as
+ * kern_sync() does without waiting. No user thread runs to dirty files
+ * meanwhile, so a data disk given up at the snapshot is clean.
  */
 static void
-park_cycle(u_int req)
+park_sync(void)
+{
+	struct mount *mp, *nmp;
+	int save;
+
+	mtx_lock(&mountlist_mtx);
+	for (mp = TAILQ_FIRST(&mountlist); mp != NULL; mp = nmp) {
+		if (vfs_busy(mp, MBF_NOWAIT | MBF_MNTLSTLOCK) != 0) {
+			nmp = TAILQ_NEXT(mp, mnt_list);
+			continue;
+		}
+		if ((mp->mnt_flag & MNT_RDONLY) == 0 &&
+		    vn_start_write(NULL, &mp, V_NOWAIT) == 0) {
+			save = curthread_pflags_set(TDP_SYNCIO);
+			vfs_periodic(mp, MNT_WAIT);
+			VFS_SYNC(mp, MNT_WAIT);
+			curthread_pflags_restore(save);
+			vn_finished_write(mp);
+		}
+		mtx_lock(&mountlist_mtx);
+		nmp = TAILQ_NEXT(mp, mnt_list);
+		vfs_unbusy(mp);
+	}
+	mtx_unlock(&mountlist_mtx);
+}
+
+/*
+ * One park-and-resume cycle, to end request req; with snapshot, the host
+ * waits for its answer, and with sync, it asked for a sync first. A cycle
+ * that reaches the consistent point does not return: kwparkd parks, and
+ * the idle thread's check restarts it in park_resume_kwparkd(), which
+ * ends the cycle.
+ */
+static void
+park_cycle(u_int req, bool snapshot, bool sync)
 {
 	struct thread *td;
 
 	park_cyc.req = req;
 	park_cyc.start = sbinuptime();
-	park_cyc.kernel = park_kernel;
+	park_cyc.kernel = park_kernel || snapshot;
+	park_cyc.snapshot = snapshot;
+	park_cyc.snapped = park_cyc.restored = false;
 	park_cyc.others[0] = '\0';
 	atomic_store_rel_int(&wasm_park_users, 1);
 	park_cyc.error = park_wait(park_kick_users);
+	if (park_cyc.error == 0 && sync)
+		park_sync();
 	if (park_cyc.error == 0 && park_cyc.kernel) {
 		atomic_store_rel_int(&wasm_park_kthreads, 1);
 		park_cyc.error = park_wait(park_kick_kthreads);
 		if (park_cyc.error == 0) {
 			td = curthread;
 			thread_lock(td);
+			park_cyc.point_start = sbinuptime();
 			atomic_store_rel_int(&wasm_park_point, 1);
 			park_thread(td, NULL, park_resume_kwparkd, NULL);
 		}
@@ -707,6 +827,7 @@ static void
 kwparkd_loop(void *arg __unused)
 {
 	u_int req;
+	bool snapshot, sync;
 
 	for (;;) {
 		mtx_lock(&park_mtx);
@@ -714,9 +835,27 @@ kwparkd_loop(void *arg __unused)
 			mtx_sleep(&park_req, &park_mtx, 0, "parkreq", 0);
 		/* Requests made before the cycle starts are ended by it. */
 		req = park_req;
+		snapshot = park_snap_req;
+		sync = park_sync_req;
+		park_snap_req = park_sync_req = false;
 		mtx_unlock(&park_mtx);
-		park_cycle(req);
+		park_cycle(req, snapshot, sync);
 	}
+}
+
+/*
+ * Ask kwparkd for a cycle: a snapshot cycle for the host (snapshot.c),
+ * which syncs first with sync, or a plain one.
+ */
+void
+wasm_park_request(bool snapshot, bool sync)
+{
+	mtx_lock(&park_mtx);
+	park_req++;
+	park_snap_req |= snapshot;
+	park_sync_req |= sync;
+	wakeup(&park_req);
+	mtx_unlock(&park_mtx);
 }
 
 static void
@@ -751,10 +890,7 @@ sysctl_park_request(SYSCTL_HANDLER_ARGS)
 	error = sysctl_handle_int(oidp, &v, 0, req);
 	if (error != 0 || req->newptr == NULL)
 		return (error);
-	mtx_lock(&park_mtx);
-	park_req++;
-	wakeup(&park_req);
-	mtx_unlock(&park_mtx);
+	wasm_park_request(false, false);
 	return (0);
 }
 SYSCTL_PROC(_machdep_park, OID_AUTO, request,
