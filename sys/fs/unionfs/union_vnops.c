@@ -1386,6 +1386,7 @@ unionfs_rename(struct vop_rename_args *ap)
 	struct vnode   *rtvp;
 
 	struct unionfs_node *unp;
+	struct vattr	va;
 	int		error;
 
 	UNIONFS_INTERNAL_DEBUG("unionfs_rename: enter\n");
@@ -1574,9 +1575,27 @@ unionfs_rename(struct vop_rename_args *ap)
 		if (unp->un_uppervp == NULL)
 			rtvp = NULL;
 		else {
+			/*
+			 * A directory may be replaced only where no lower
+			 * directory can show through its name afterwards: it
+			 * has no lower layer and is not opaque (an opaque one
+			 * hides a lower directory that the replacement, not
+			 * opaque, would expose).  The upper file system checks
+			 * that it is empty.
+			 */
 			if (tvp->v_type == VDIR) {
-				error = EINVAL;
-				goto unionfs_rename_abort;
+				if (unp->un_lowervp != NULL) {
+					error = EINVAL;
+					goto unionfs_rename_abort;
+				}
+				error = VOP_GETATTR(unp->un_uppervp, &va,
+				    tcnp->cn_cred);
+				if (error != 0)
+					goto unionfs_rename_abort;
+				if ((va.va_flags & OPAQUE) != 0) {
+					error = EINVAL;
+					goto unionfs_rename_abort;
+				}
 			}
 			rtvp = unp->un_uppervp;
 			vref(rtvp);
