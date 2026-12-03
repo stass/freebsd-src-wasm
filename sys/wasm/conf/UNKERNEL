@@ -49,3 +49,5 @@ device		kwvsock			# AF_VSOCK to the host
 device		virtio			# virtio(4), for kwvirtio
 device		kwvirtio		# virtio transport to the host
 device		kwgpu			# the host's virtio-gpu, 3D only
+device		sound			# sound(4): /dev/dsp, /dev/sndstat
+device		kwsnd			# the host's audio, for sound(4)
