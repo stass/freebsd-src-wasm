@@ -37,6 +37,7 @@
 #define	_WASM_DEV_KWGPU_VIRTGPU_DRM_H_
 
 #include <sys/types.h>
+#include <sys/fcntl.h>
 #include <sys/ioccom.h>
 
 #define	DRM_IOCTL_BASE			'd'
@@ -72,8 +73,19 @@ struct drm_set_client_cap {
 	uint64_t	value;
 };
 
+struct drm_prime_handle {
+	uint32_t	handle;
+	uint32_t	flags;		/* DRM_CLOEXEC, DRM_RDWR */
+	int32_t		fd;
+};
+
+#define	DRM_CLOEXEC			O_CLOEXEC
+#define	DRM_RDWR			O_RDWR
+
 #define	DRM_CAP_DUMB_BUFFER		0x1
 #define	DRM_CAP_PRIME			0x5
+#define	DRM_PRIME_CAP_IMPORT		0x1
+#define	DRM_PRIME_CAP_EXPORT		0x2
 #define	DRM_CAP_TIMESTAMP_MONOTONIC	0x6
 #define	DRM_CAP_SYNCOBJ			0x13
 #define	DRM_CAP_SYNCOBJ_TIMELINE	0x14
@@ -82,6 +94,8 @@ struct drm_set_client_cap {
 #define	DRM_IOCTL_GEM_CLOSE		DRM_IOW(0x09, struct drm_gem_close)
 #define	DRM_IOCTL_GET_CAP		DRM_IOWR(0x0c, struct drm_get_cap)
 #define	DRM_IOCTL_SET_CLIENT_CAP	DRM_IOW(0x0d, struct drm_set_client_cap)
+#define	DRM_IOCTL_PRIME_HANDLE_TO_FD	DRM_IOWR(0x2d, struct drm_prime_handle)
+#define	DRM_IOCTL_PRIME_FD_TO_HANDLE	DRM_IOWR(0x2e, struct drm_prime_handle)
 
 /* virtgpu_drm.h */
 #define	DRM_VIRTGPU_MAP			0x01

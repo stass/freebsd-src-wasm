@@ -66,10 +66,13 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/bus.h>
+#include <sys/caprights.h>
 #include <sys/conf.h>
 #include <sys/endian.h>
 #include <sys/eventhandler.h>
 #include <sys/fcntl.h>
+#include <sys/file.h>
+#include <sys/filedesc.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
@@ -78,10 +81,12 @@
 #include <sys/proc.h>
 #include <sys/rwlock.h>
 #include <sys/sglist.h>
+#include <sys/stat.h>
 #include <sys/sx.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
 #include <sys/tree.h>
+#include <sys/user.h>
 
 #include <vm/vm.h>
 #include <vm/pmap.h>
@@ -186,7 +191,8 @@ struct kwgpu_file {
 	struct kwgpu_softc *sc;
 	struct kwgpu_handles handles;	/* (m) */
 	uint32_t	 next_handle;	/* (m) */
-	struct sx	 ctx_sx;	/* serializes the context's creation */
+	struct sx	 ctx_sx;	/* serializes the context's creation, and
+					   imports with GEM_CLOSE */
 	uint32_t	 ctx_id;	/* (c) 0 until created, then fixed */
 };
 
@@ -234,6 +240,37 @@ static struct virtio_feature_desc kwgpu_feature_desc[] = {
 	{ KWGPU_F_VIRGL,	"VIRGL"	},
 	{ KWGPU_F_EDID,		"EDID"	},
 	{ 0, NULL }
+};
+
+/*
+ * A dmabuf: a file holding one buffer reference, made by
+ * PRIME_HANDLE_TO_FD. It is passed over unix sockets, gives the buffer's
+ * identity to fstat(2) (st_dev the node's, st_ino the resource id, unique
+ * among live buffers) and imports back with PRIME_FD_TO_HANDLE; nothing
+ * else. Its poll is always ready: the host runs a submitted command before
+ * anything the guest sends after it, so there is no write to wait for.
+ * DRM_RDWR is kept in f_flag and not enforced, as in Linux, where it governs
+ * only a mapping of the dmabuf: an importer gets a full handle. DTYPE_DEV is
+ * shared with LinuxKPI's files, which this kernel does not link.
+ */
+static fo_stat_t	kwgpu_dmabuf_stat;
+static fo_close_t	kwgpu_dmabuf_close;
+static fo_fill_kinfo_t	kwgpu_dmabuf_fill_kinfo;
+
+static const struct fileops kwgpu_dmabuf_ops = {
+	.fo_read =	invfo_rdwr,
+	.fo_write =	invfo_rdwr,
+	.fo_truncate =	invfo_truncate,
+	.fo_ioctl =	invfo_ioctl,
+	.fo_poll =	invfo_poll,
+	.fo_kqfilter =	invfo_kqfilter,
+	.fo_stat =	kwgpu_dmabuf_stat,
+	.fo_close =	kwgpu_dmabuf_close,
+	.fo_chmod =	invfo_chmod,
+	.fo_chown =	invfo_chown,
+	.fo_sendfile =	invfo_sendfile,
+	.fo_fill_kinfo = kwgpu_dmabuf_fill_kinfo,
+	.fo_flags =	DFLAG_PASSABLE,
 };
 
 VIRTIO_SIMPLE_PNPINFO(kwgpu, VIRTIO_ID_GPU, "VirtIO GPU");
@@ -1216,18 +1253,155 @@ kwgpu_gem_close(struct kwgpu_file *f, struct drm_gem_close *gc)
 
 	sc = f->sc;
 	key.handle = gc->handle;
+	/* An import of the buffer attaches it after this detaches it. */
+	sx_xlock(&f->ctx_sx);
 	mtx_lock(&sc->mtx);
 	h = RB_FIND(kwgpu_handles, &f->handles, &key);
 	if (h != NULL)
 		RB_REMOVE(kwgpu_handles, &f->handles, h);
 	mtx_unlock(&sc->mtx);
-	if (h == NULL)
+	if (h == NULL) {
+		sx_xunlock(&f->ctx_sx);
 		return (EINVAL);
+	}
 	/* A handle exists only after the file's context was made. */
 	(void)kwgpu_call(sc, kwgpu_res_cmd(VIRTIO_GPU_CMD_CTX_DETACH_RESOURCE,
 	    f->ctx_id, h->bo->res_id), 0);
+	sx_xunlock(&f->ctx_sx);
 	kwgpu_bo_rele(h->bo);
 	free(h, M_KWGPU);
+	return (0);
+}
+
+/* PRIME_HANDLE_TO_FD: a new dmabuf for the buffer handle names. */
+static int
+kwgpu_prime_export(struct kwgpu_file *f, struct drm_prime_handle *ph,
+    struct thread *td)
+{
+	struct kwgpu_bo *bo;
+	struct file *fp;
+	int error, fd;
+
+	if ((ph->flags & ~(DRM_CLOEXEC | DRM_RDWR)) != 0)
+		return (EINVAL);
+	if ((bo = kwgpu_bo_lookup(f, ph->handle)) == NULL)
+		return (ENOENT);
+	error = falloc_caps(td, &fp, &fd,
+	    (ph->flags & DRM_CLOEXEC) != 0 ? O_CLOEXEC : 0, NULL);
+	if (error != 0) {
+		kwgpu_bo_rele(bo);
+		return (error);
+	}
+	/* The file takes the lookup's reference. */
+	finit(fp, FREAD | ((ph->flags & DRM_RDWR) != 0 ? FWRITE : 0),
+	    DTYPE_DEV, bo, &kwgpu_dmabuf_ops);
+	fdrop(fp, td);
+	ph->fd = fd;
+	return (0);
+}
+
+/*
+ * PRIME_FD_TO_HANDLE: the file's handle for a dmabuf's buffer, the one it
+ * has if it has one (as DRM does: one handle per file and buffer), else a
+ * new one. As in Linux's driver every handle is attached to the file's
+ * context, which an import makes if the file has none yet.
+ */
+static int
+kwgpu_prime_import(struct kwgpu_file *f, struct drm_prime_handle *ph,
+    struct thread *td)
+{
+	struct kwgpu_handle *h;
+	struct kwgpu_softc *sc;
+	struct kwgpu_bo *bo;
+	struct file *fp;
+	uint32_t ctx_id, handle;
+	int error;
+
+	sc = f->sc;
+	if ((error = fget(td, ph->fd, &cap_no_rights, &fp)) != 0)
+		return (error);
+	if (fp->f_ops != &kwgpu_dmabuf_ops ||
+	    ((struct kwgpu_bo *)fp->f_data)->sc != sc) {
+		fdrop(fp, td);
+		return (EINVAL);
+	}
+	bo = fp->f_data;
+	mtx_lock(&sc->mtx);
+	bo->refs++;
+	mtx_unlock(&sc->mtx);
+	fdrop(fp, td);
+
+	if ((error = kwgpu_file_ctx(f, &ctx_id)) != 0) {
+		kwgpu_bo_rele(bo);
+		return (error);
+	}
+	sx_xlock(&f->ctx_sx);
+	mtx_lock(&sc->mtx);
+	RB_FOREACH(h, kwgpu_handles, &f->handles)
+		if (h->bo == bo)
+			break;
+	if (h != NULL) {
+		/* The file has the buffer: its handle, no new reference. */
+		ph->handle = h->handle;
+		mtx_unlock(&sc->mtx);
+		sx_xunlock(&f->ctx_sx);
+		kwgpu_bo_rele(bo);
+		return (0);
+	}
+	handle = f->next_handle <= KWGPU_HANDLE_MAX ? f->next_handle++ : 0;
+	mtx_unlock(&sc->mtx);
+	if (handle == 0) {
+		sx_xunlock(&f->ctx_sx);
+		kwgpu_bo_rele(bo);
+		return (ENOMEM);
+	}
+	error = kwgpu_call(sc, kwgpu_res_cmd(VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE,
+	    ctx_id, bo->res_id), 0);
+	if (error != 0) {
+		sx_xunlock(&f->ctx_sx);
+		kwgpu_bo_rele(bo);
+		return (error);
+	}
+	/* The handle takes the reference. */
+	h = malloc(sizeof(*h), M_KWGPU, M_WAITOK | M_ZERO);
+	h->bo = bo;
+	h->handle = handle;
+	mtx_lock(&sc->mtx);
+	RB_INSERT(kwgpu_handles, &f->handles, h);
+	mtx_unlock(&sc->mtx);
+	sx_xunlock(&f->ctx_sx);
+	ph->handle = handle;
+	return (0);
+}
+
+static int
+kwgpu_dmabuf_stat(struct file *fp, struct stat *sb, struct ucred *active_cred)
+{
+	struct kwgpu_bo *bo;
+
+	bo = fp->f_data;
+	bzero(sb, sizeof(*sb));
+	sb->st_mode = S_IFREG | S_IRUSR | S_IWUSR;
+	sb->st_nlink = 1;
+	sb->st_dev = dev2udev(bo->sc->cdev);
+	sb->st_ino = bo->res_id;
+	sb->st_size = bo->size;
+	sb->st_blksize = PAGE_SIZE;
+	return (0);
+}
+
+static int
+kwgpu_dmabuf_close(struct file *fp, struct thread *td)
+{
+	kwgpu_bo_rele(fp->f_data);
+	return (0);
+}
+
+static int
+kwgpu_dmabuf_fill_kinfo(struct file *fp, struct kinfo_file *kif,
+    struct filedesc *fdp)
+{
+	kif->kf_type = KF_TYPE_DEV;
 	return (0);
 }
 
@@ -1420,8 +1594,10 @@ kwgpu_ioctl(struct cdev *cdev, u_long cmd, caddr_t data, int fflag,
 		case DRM_CAP_TIMESTAMP_MONOTONIC:
 			gc->value = 1;
 			return (0);
-		case DRM_CAP_DUMB_BUFFER:
 		case DRM_CAP_PRIME:
+			gc->value = DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT;
+			return (0);
+		case DRM_CAP_DUMB_BUFFER:
 		case DRM_CAP_SYNCOBJ:
 		case DRM_CAP_SYNCOBJ_TIMELINE:
 			gc->value = 0;
@@ -1432,6 +1608,12 @@ kwgpu_ioctl(struct cdev *cdev, u_long cmd, caddr_t data, int fflag,
 		return (EINVAL);
 	case DRM_IOCTL_GEM_CLOSE:
 		return (kwgpu_gem_close(f, (struct drm_gem_close *)data));
+	case DRM_IOCTL_PRIME_HANDLE_TO_FD:
+		return (kwgpu_prime_export(f, (struct drm_prime_handle *)data,
+		    td));
+	case DRM_IOCTL_PRIME_FD_TO_HANDLE:
+		return (kwgpu_prime_import(f, (struct drm_prime_handle *)data,
+		    td));
 	case DRM_IOCTL_VIRTGPU_GETPARAM:
 		return (kwgpu_getparam(sc, (struct drm_virtgpu_getparam *)data));
 	case DRM_IOCTL_VIRTGPU_GET_CAPS:
