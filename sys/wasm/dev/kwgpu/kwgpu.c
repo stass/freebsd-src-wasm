@@ -10,9 +10,12 @@
  * renderer, and asks for nothing else: no EDID, no scanout, no 2D command,
  * so the host's device holds nothing of the driver's own.
  *
- * It creates the render node /dev/dri/renderD128 (root:video 0660), which
- * answers the virtgpu ioctls Mesa's virgl winsys issues and the generic
- * DRM ones it needs (virtgpu_drm.h), with no DRM core:
+ * It creates the render node /dev/drm/128 (root:video 0660), with the link
+ * /dev/dri/renderD128 to it, as drm-kmod names a render node, and gives it
+ * the PCI identity a virtio-gpu has on a virtual machine (kwgpu_pci.c),
+ * which FreeBSD's libdrm needs to find it.  The node answers the virtgpu
+ * ioctls Mesa's virgl winsys issues and the generic DRM ones it needs
+ * (virtgpu_drm.h), with no DRM core:
  *
  *  - A buffer (struct kwgpu_bo) is an OBJT_PHYS object whose pages are
  *    allocated zeroed and wired at RESOURCE_CREATE and given to the host
@@ -102,6 +105,7 @@
 #include <dev/virtio/gpu/virtio_gpu.h>
 
 #include <wasm/dev/kwvirtio/kwvirtio.h>
+#include <wasm/dev/kwgpu/kwgpu_pci.h>
 #include <wasm/dev/kwgpu/virtgpu_drm.h>
 
 #include "virtio_if.h"
@@ -1714,6 +1718,11 @@ kwgpu_attach(device_t dev)
 	uint64_t features;
 	int error;
 
+	/* One render node, with one identity (kwgpu_pci.c). */
+	if (device_get_unit(dev) != 0) {
+		device_printf(dev, "only kwgpu0 is supported\n");
+		return (ENXIO);
+	}
 	sc = device_get_softc(dev);
 	sc->dev = dev;
 	virtio_set_feature_desc(dev, kwgpu_feature_desc);
@@ -1762,12 +1771,17 @@ kwgpu_attach(device_t dev)
 	return (0);
 }
 
-/* After DRIVER_OK: the capsets' information, then the node. */
+/*
+ * After DRIVER_OK: the capsets' information, then the node's PCI
+ * identity, then the node, named as drm-kmod names a render node (libdrm
+ * finds the node's sysctls from drm/N).
+ */
 static int
 kwgpu_attach_completed(device_t dev)
 {
 	struct make_dev_args args;
 	struct kwgpu_softc *sc;
+	struct cdev *alias;
 	int error;
 
 	sc = device_get_softc(dev);
@@ -1781,9 +1795,17 @@ kwgpu_attach_completed(device_t dev)
 	args.mda_gid = GID_VIDEO;
 	args.mda_mode = 0660;
 	args.mda_si_drv1 = sc;
-	if ((error = make_dev_s(&args, &sc->cdev, "dri/renderD128")) != 0)
+	kwgpu_pci_attach(dev);
+	if ((error = make_dev_s(&args, &sc->cdev, "drm/%d",
+	    KWGPU_RENDER_MINOR)) != 0) {
 		device_printf(dev, "cannot create the render node: %d\n",
 		    error);
+		return (0);
+	}
+	if ((error = make_dev_alias_p(MAKEDEV_WAITOK, &alias, sc->cdev,
+	    "dri/renderD%d", KWGPU_RENDER_MINOR)) != 0)
+		device_printf(dev, "cannot link dri/renderD%d: %d\n",
+		    KWGPU_RENDER_MINOR, error);
 	return (0);
 }
 

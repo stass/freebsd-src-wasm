@@ -15,6 +15,7 @@ libkern/strlen.c		standard
 libkern/strncmp.c		standard
 wasm/dev/kwblk/kwblk.c		optional kwblk
 wasm/dev/kwgpu/kwgpu.c		optional kwgpu
+wasm/dev/kwgpu/kwgpu_pci.c	optional kwgpu
 wasm/dev/kwnet/kwnet.c		optional kwnet
 wasm/dev/kwsnd/kwsnd.c		optional kwsnd sound
 wasm/dev/kwvirtio/kwvirtio.c	optional kwvirtio
